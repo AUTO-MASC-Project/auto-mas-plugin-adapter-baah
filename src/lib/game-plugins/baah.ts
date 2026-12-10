@@ -101,7 +101,7 @@ export const baah: AdapterSpec = {
   id: 'baah', title: '蔚蓝档案 · BAAH 原生配置', group: '游戏专项', supports: windowsOnly,
   description: '运行 BAAH_CONFIGS 内的配置。用 BAAH 设置模拟器、任务和结束后自动退出。',
   scriptFields: [executableField('BAAH.exe'), profileOption('profile', '默认配置名称', 'baah.profiles', 'command', true)],
-  accountFields: [profileOption('profile', 'BAAH 配置名称覆盖（可选）', 'baah.profiles', 'scriptId')],
+  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'baah-account-profile' }],
   detailComponents: script => [
     { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended',
       fixed: { command: (script.adapterConfig as Input | undefined)?.command }, result: true, submitLabel: '生成推荐配置' },
