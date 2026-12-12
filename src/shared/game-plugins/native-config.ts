@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { CredentialVault, type EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
 import type { Runner, Script } from '@auto-mas/plugin-sdk/server/execution'
@@ -21,6 +21,8 @@ export type NativeConfigurationSource = {
   args?: string[]
   additionalPrograms?: string[]
   cwd?: string
+  /** 一并备份与恢复的其他目录里的文件（目录须位于安装目录内），键名与主配置文件互不重复。 */
+  extras?: { directory: string; file: string }[]
 }
 
 type Snapshot = { id: string; owner: string; date: string; count: number; secret: EncryptedCredential }
@@ -28,6 +30,7 @@ type Content = Record<string, string>
 const collection = 'native-config-backups'
 const maxFiles = 256
 const maxBytes = 8 * 1024 * 1024
+const retainedSnapshots = 30
 const fileName = /^[^/\\:*?"<>|\u0000-\u001f]+\.json$/iu
 const explicitFileName = /^[^/\\:*?"<>|\u0000-\u001f]+\.(?:json|yaml|yml)$/iu
 
@@ -59,6 +62,33 @@ function validateName(name: string, targets?: readonly string[]) {
 }
 
 function targetsFor(source: NativeConfigurationSource) { return source.files ?? (source.file ? [source.file] : undefined) }
+
+/** 快照里允许出现的文件名：主配置目标加额外目录里的文件。 */
+function allowedFor(source: NativeConfigurationSource) {
+  const targets = targetsFor(source)
+  return targets ? [...targets, ...source.extras?.map(extra => extra.file) ?? []] : undefined
+}
+
+async function readSource(source: NativeConfigurationSource, directory: string): Promise<Content> {
+  const content = await readContent(directory, targetsFor(source))
+  for (const extra of source.extras ?? []) {
+    if (Object.hasOwn(content, extra.file)) throw new Error('原生配置备份的文件名重复')
+    const location = await configDirectory({ root: source.root, directory: extra.directory }, true)
+    if (location) Object.assign(content, await readContent(location, [extra.file]))
+  }
+  return content
+}
+
+async function directoryFor(source: NativeConfigurationSource, directory: string, name: string) {
+  const extra = source.extras?.find(item => item.file === name)
+  if (!extra) return directory
+  const root = await realpath(source.root)
+  contained(root, extra.directory)
+  const existing = await configDirectory({ root: source.root, directory: extra.directory }, true)
+  if (existing) return existing
+  await mkdir(extra.directory, { recursive: true })
+  return (await configDirectory({ root: source.root, directory: extra.directory }))!
+}
 
 async function configFiles(directory: string, targets?: readonly string[]) {
   const entries = await readdir(directory, { withFileTypes: true })
@@ -136,6 +166,14 @@ async function replaceNativeConfigurationFile(source: Pick<NativeConfigurationSo
   await replaceFile(directory, source.file, Buffer.from(updated, 'utf8').toString('base64'))
 }
 
+type Archiver = (config: Input, input: Input, reason: string) => Promise<{ created: boolean; date?: string }>
+const archivers = new Map<string, Archiver>()
+
+/** 运行前和编辑页进出时归档当前原生配置。内容与最近一份相同则跳过。 */
+export function archiveNativeConfiguration(adapter: string, config: Input, input: Input, reason: string) {
+  return archivers.get(adapter)?.(config, input, reason) ?? Promise.resolve({ created: false })
+}
+
 export function nativeConfigurationComponents(adapter: string, script: Script, options: { open?: false; confirmOpen?: string } = {}): Component[] {
   const fixed = { scriptId: script.id }
   return [
@@ -150,7 +188,8 @@ export function nativeConfigurationComponents(adapter: string, script: Script, o
 }
 
 export function registerNativeConfiguration(ctx: Context, dataDir: string, adapter: string,
-  resolve: (config: Input, input: Input) => Promise<NativeConfigurationSource>, edit?: (contents: string, input: Input, filename: string) => string) {
+  resolve: (config: Input, input: Input) => Promise<NativeConfigurationSource>, edit?: (contents: string, input: Input, filename: string) => string,
+  describe?: (files: Record<string, string>) => { label: string; value: string | number }[]) {
   const vault = new CredentialVault(dataDir, 'plugin')
   ctx.inject(['mas.ui', 'mas.scripts', 'mas.runner', 'mas.storage-core'], scope => {
     const scripts = scope.get('mas.scripts') as ScriptManager
@@ -167,12 +206,30 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
       const key = JSON.stringify([adapter, root.toLowerCase(), location.toLowerCase(), targetsFor(source) ?? []])
       return createHash('sha256').update(key).digest('hex')
     }
-    async function writeSnapshot(owner: string, content: Content) {
+    const canonical = (content: Content) => JSON.stringify(Object.keys(content).sort().map(name => [name, content[name]]))
+    async function writeSnapshot(owner: string, content: Content, force = true) {
+      const owned = db.list<Snapshot>(collection).filter(entry => entry.owner === owner).sort((a, b) => b.date.localeCompare(a.date))
+      if (!force && owned[0]) {
+        const latest = decode(await vault.reveal(`${collection}:${owned[0].id}`, owned[0].secret))
+        if (canonical(latest) === canonical(content)) return { ...owned[0], created: false }
+      }
       const id = randomUUID()
       const date = new Date().toISOString()
       const secret = await vault.seal(`${collection}:${id}`, JSON.stringify(content))
-      return db.put<Snapshot>(collection, { id, owner, date, count: Object.keys(content).length, secret })
+      const saved = db.put<Snapshot>(collection, { id, owner, date, count: Object.keys(content).length, secret })
+      for (const stale of owned.slice(retainedSnapshots - 1)) db.remove(collection, stale.id)
+      return { ...saved, created: true }
     }
+    archivers.set(adapter, async (config, input) => {
+      const source = await resolve(config, input)
+      const directory = await configDirectory(source, true)
+      if (!directory) return { created: false }
+      const content = await readSource(source, directory)
+      if (!Object.keys(content).length) return { created: false }
+      const snapshot = await writeSnapshot(await ownerFor(source), content, false)
+      return { created: snapshot.created, date: snapshot.date }
+    })
+    scope.effect(() => () => { archivers.delete(adapter) })
     async function ensureIdle(source: NativeConfigurationSource) {
       const reason = windowsOnly()
       if (reason) throw new Error(reason)
@@ -196,9 +253,19 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
         detail: files.length ? files.slice(0, 8).map(entry => entry.name).join('、') : '等待在原生程序中首次保存配置' }]
     }, [`${adapter}.native.snapshots`]: async input => {
       const owner = await ownerFor(await sourceFor(input))
-      return db.list<Snapshot>(collection).filter(entry => entry.owner === owner && entry.count > 0).reverse()
+      return db.list<Snapshot>(collection).filter(entry => entry.owner === owner && entry.count > 0).sort((a, b) => b.date.localeCompare(a.date))
         .map(entry => ({ value: entry.id, label: `${entry.date.replace('T', ' ').replace(/\.\d+Z$/u, ' UTC')} · ${entry.count} 项` }))
     } }, {
+      ...(describe ? { [`${adapter}.native.preview`]: async (input: Input) => {
+        const source = await sourceFor(input)
+        const owner = await ownerFor(source)
+        const backup = db.get<Snapshot>(collection, text(input, 'backupId', '备份'))
+        if (!backup || backup.owner !== owner || !backup.count) throw new Error('请选择属于当前原生配置的备份')
+        const content = decode(await vault.reveal(`${collection}:${backup.id}`, backup.secret), allowedFor(source))
+        const rows = [{ label: '备份时间', value: backup.date.replace('T', ' ').replace(/\.\d+Z$/u, ' UTC') as string | number },
+          ...describe(Object.fromEntries(Object.entries(content).map(([name, body]) => [name, Buffer.from(body, 'base64').toString('utf8')])))]
+        return Object.fromEntries(rows.map(row => [row.label, row.value]))
+      } } : {}),
       [`${adapter}.native.open`]: async input => {
         const source = await sourceFor(input)
         if (source.open === false) throw new Error('此专项没有独立的原生配置窗口入口')
@@ -208,8 +275,8 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
           await ensureIdle(source)
           const directory = await configDirectory(source, true)
           if (directory) {
-            const content = await readContent(directory, targetsFor(source))
-            if (Object.keys(content).length) await writeSnapshot(await ownerFor(source), content)
+            const content = await readSource(source, directory)
+            if (Object.keys(content).length) await writeSnapshot(await ownerFor(source), content, false)
           }
           const child = spawn(source.command, source.args ?? [], { cwd: source.cwd ?? source.root, shell: false,
             detached: true, stdio: 'ignore' })
@@ -232,9 +299,10 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
       }) } : {}),
       [`${adapter}.native.backup`]: input => useSource(input, async source => {
         const directory = await configDirectory(source)
-        const content = await readContent(directory!, targetsFor(source))
+        const content = await readSource(source, directory!)
         if (!Object.keys(content).length) throw new Error('未找到可备份的原生配置，请先通过原生窗口保存设置')
-        const snapshot = await writeSnapshot(await ownerFor(source), content)
+        const snapshot = await writeSnapshot(await ownerFor(source), content, false)
+        if (!snapshot.created) return { message: '原生配置与最近一次备份相同，未重复保存', 备份时间: snapshot.date, 配置项: snapshot.count }
         return { 备份时间: snapshot.date, 配置项: snapshot.count }
       }),
       [`${adapter}.native.restore`]: input => useSource(input, async source => {
@@ -243,18 +311,20 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
         const backup = db.get<Snapshot>(collection, text(input, 'backupId', '备份'))
         if (!backup || backup.owner !== owner || !backup.count) throw new Error('该备份不属于当前原生配置目录')
         const directory = (await configDirectory(source))!
-        const before = await readContent(directory, targetsFor(source))
-        const snapshot = decode(await vault.reveal(`${collection}:${backup.id}`, backup.secret), targetsFor(source))
+        const before = await readSource(source, directory)
+        const snapshot = decode(await vault.reveal(`${collection}:${backup.id}`, backup.secret), allowedFor(source))
         const preserved = await writeSnapshot(owner, before)
         const published: string[] = []
         try {
           for (const [name, content] of Object.entries(snapshot)) {
-            await replaceFile(directory, name, content)
+            await replaceFile(await directoryFor(source, directory, name), name, content)
             published.push(name)
           }
         } catch (error) {
-          const rolledBack = await Promise.allSettled(published.map(name => Object.hasOwn(before, name)
-            ? replaceFile(directory, name, before[name]) : unlink(join(directory, name))))
+          const rolledBack = await Promise.allSettled(published.map(async name => {
+            const location = await directoryFor(source, directory, name)
+            return Object.hasOwn(before, name) ? replaceFile(location, name, before[name]) : unlink(join(location, name))
+          }))
           if (rolledBack.some(result => result.status === 'rejected')) throw new Error(`恢复中断，部分配置未能回退。操作前备份时间为 ${preserved.date}`)
           throw new Error('恢复失败，已撤回本次写入', { cause: error })
         }

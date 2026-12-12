@@ -1,7 +1,10 @@
 import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { CredentialVault } from '@auto-mas/plugin-sdk/server/community/vault'
+import { recoverManagedConfig } from './lib/game-plugins/baah-managed.ts'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
-import { baah, baahNativeConfiguration, baahPipelines, baahProfiles, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
+import { baah, baahNativeConfiguration, configureBaahRuntime, describeBaahBackup, baahPipelines, baahProfiles, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
 import { scopedProfileOptions } from './shared/game-plugins/profile-options.ts'
 import { windowsOnly } from './shared/game-plugins/native.ts'
 import { registerNativeConfiguration } from './shared/game-plugins/native-config.ts'
@@ -11,7 +14,12 @@ import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 export default function createFeature({ dataDir }: FeatureRuntime) {
   return adapterFeature(baah, { icon: new URL('./assets/baah.png', import.meta.url), apply(ctx) {
     scopedProfileOptions(ctx, baah.id, 'baah.profiles', baahProfiles)
-    registerNativeConfiguration(ctx, dataDir, baah.id, baahNativeConfiguration, updateBaahPipeline)
+    registerNativeConfiguration(ctx, dataDir, baah.id, baahNativeConfiguration, updateBaahPipeline, describeBaahBackup)
+    const journal = join(dataDir, 'baah-managed')
+    ctx.effect(() => {
+      void recoverManagedConfig(journal)
+      return configureBaahRuntime(journal, new CredentialVault(dataDir, 'plugin'), dataDir)
+    })
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
       const registry = ui(scope)

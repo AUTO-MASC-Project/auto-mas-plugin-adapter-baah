@@ -17,7 +17,8 @@ type NativeLogs = LogFiles & {
   failure?: RegExp
   terminal?: RegExp
   successClearsFailure?: boolean
-  closeOnCompletion?: boolean
+  /** 日志报告完成后强制结束进程。数字为宽限毫秒数，true 等于 1500。 */
+  closeOnCompletion?: boolean | number
 }
 
 type NativeLaunch = {
@@ -155,10 +156,11 @@ export type NativeObservation = {
   finish(processError?: unknown): void
 }
 
-export async function runObservedProcess(script: Script, options: RunOptions, files: LogFiles, observation: NativeObservation, closeOnCompletion = false) {
+export async function runObservedProcess(script: Script, options: RunOptions, files: LogFiles, observation: NativeObservation, closeOnCompletion: boolean | number = false) {
+  const closeDelay = closeOnCompletion === true ? 1500 : closeOnCompletion || 0
   let completedAt: number | undefined
   const completion = new AbortController()
-  const signal = closeOnCompletion ? AbortSignal.any([options.signal, completion.signal]) : options.signal
+  const signal = closeDelay ? AbortSignal.any([options.signal, completion.signal]) : options.signal
   const consume = (line: string, source: 'process' | 'file') => {
     options.log(line)
     observation.consume(line, source)
@@ -170,7 +172,7 @@ export async function runObservedProcess(script: Script, options: RunOptions, fi
   const interval = setInterval(() => {
     if (pending || logError) return
     pending = scan().then(() => {
-      if (closeOnCompletion && completedAt !== undefined && Date.now() - completedAt >= 1500) {
+      if (closeDelay && completedAt !== undefined && Date.now() - completedAt >= closeDelay) {
         completion.abort(new Error('上游任务已结束'))
       }
     }).catch(error => { logError = error }).finally(() => { pending = undefined })
@@ -190,7 +192,8 @@ export async function runObservedProcess(script: Script, options: RunOptions, fi
   observation.finish(processError === completion.signal.reason ? undefined : processError)
 }
 
-export function nativeAdapter(builder: LaunchBuilder): Adapter {
+/** `onLine` 只收到上游日志文件里的行，不含进程输出，避免同一行被重复计数。 */
+export function nativeAdapter(builder: LaunchBuilder, onLine?: (line: string) => void): Adapter {
   return async (script, options) => {
     options.signal.throwIfAborted()
     const launch = await builder(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {})
@@ -204,6 +207,7 @@ export function nativeAdapter(builder: LaunchBuilder): Adapter {
     return runObservedProcess(processScript, options, logs, {
       consume(line, source) {
         if (source !== 'file') return
+        onLine?.(line)
         if (logs.success.test(line)) {
           success = true
           if (logs.successClearsFailure) failure = undefined
