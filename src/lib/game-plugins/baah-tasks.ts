@@ -49,7 +49,13 @@ export class BaahTaskTracker {
   private readonly states = new Map<string, Status>()
   private errorReason: string | undefined
 
-  constructor(private readonly sink: TaskSink, readonly enabled = true) {}
+  private readonly sink: TaskSink
+  readonly enabled: boolean
+
+  constructor(sink: TaskSink, enabled = true) {
+    this.sink = sink
+    this.enabled = enabled
+  }
 
   private mark(task: string, status: Status) {
     const index = this.order.indexOf(task)
