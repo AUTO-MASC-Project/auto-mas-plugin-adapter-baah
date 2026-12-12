@@ -279,6 +279,8 @@ export function baahFromLegacy(legacy: { type: string; config: Input }, scope: '
 }
 
 const updateEnabled = { key: 'takeoverUpdate', equals: true }
+const managedSection = '托管与报告'
+const updateSection = '自动更新'
 const scriptProfile = (script: Script) => optionalText(script.adapterConfig as Input ?? {}, 'profile').replace(/\.json$/iu, '')
 
 export const baah: AdapterSpec = {
@@ -288,17 +290,21 @@ export const baah: AdapterSpec = {
   scriptFields: [
     executableField('BAAH.exe'),
     profileOption('profile', '默认配置名称', 'baah.profiles', 'command', true),
-    { key: 'manageConfig', label: '托管运行所需的关键配置项', kind: 'boolean', default: true,
-      hint: '运行前写入：结束或出错后自动关闭 BAAH、关闭 BAAH 自身的出错重试与通知、日志写入文件；账号关联了模拟器或安卓设备时同时写入目标设备并停用 BAAH 自启模拟器。运行结束后按键还原。' },
-    { key: 'pushLog', label: '在任务报告中展示任务节点详情', kind: 'boolean', default: true,
-      hint: '按 BAAH 日志列出各任务的成功、跳过与失败。需要 BAAH 把日志写入文件。' },
-    { key: 'takeoverUpdate', label: '运行前更新 BAAH', kind: 'boolean', default: false,
-      hint: '运行前下载并校验 BAAH 官方更新包后安装，不覆盖 BAAH 配置；下载失败时沿用当前安装。' },
-    { key: 'updateChannel', label: 'BAAH 更新通道', kind: 'select', default: 'stable', visibleWhen: updateEnabled,
+    { key: 'manageConfig', label: '托管运行所需的关键配置项', kind: 'boolean', default: true, section: managedSection,
+      hint: '运行前写入自动退出、关闭 BAAH 自身重试与通知、日志落盘，并按关联设备写入目标设备；结束后还原。' },
+    { key: 'pushLog', label: '在任务报告中展示任务节点详情', kind: 'boolean', default: true, section: managedSection,
+      hint: '按 BAAH 日志列出各任务的成功、跳过与失败，需要日志写入文件。' },
+    { key: 'takeoverUpdate', label: '运行前更新 BAAH', kind: 'boolean', default: false, section: updateSection,
+      hint: '下载并校验官方更新包后安装，不覆盖配置；下载失败时沿用当前版本。' },
+    { key: 'updateChannel', label: 'BAAH 更新通道', kind: 'select', default: 'stable', visibleWhen: updateEnabled, section: updateSection,
       options: [{ value: 'stable', label: '稳定版' }, { value: 'beta', label: '公测版' }] },
-    { key: 'mirrorCdk', label: 'Mirror 酱 CDK', kind: 'password', visibleWhen: updateEnabled,
-      hint: '可选。填写后从 Mirror 酱下载，失败时改用 GitHub。已保存的内容不会回显，留空表示保持不变。' },
-    { key: 'clearMirrorCdk', label: '清除已保存的 Mirror 酱 CDK', kind: 'boolean', visibleWhen: updateEnabled },
+    { key: 'mirrorCdk', label: 'Mirror 酱 CDK', kind: 'password', visibleWhen: updateEnabled, section: updateSection,
+      hint: '可选，失败时改用 GitHub。已保存的内容不会回显，留空保持不变。' },
+    { key: 'clearMirrorCdk', label: '清除已保存的 Mirror 酱 CDK', kind: 'boolean', visibleWhen: updateEnabled, section: updateSection },
+  ],
+  scriptSections: [
+    { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
+    { title: updateSection, description: '运行前自动检查并安装 BAAH 更新。', collapsed: true },
   ],
   accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'baah-account-profile' }],
   accountTags: (config, account) => {
