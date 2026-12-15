@@ -2,11 +2,10 @@ import { link, mkdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
-import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import { isSealed, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
-import type { CredentialVault, EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
 import { assertWindowsProgramIdle, configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
@@ -20,25 +19,21 @@ const configDirectory = (root: string) => join(root, 'BAAH_CONFIGS')
 const softwareDirectory = (root: string) => join(root, 'DATA', 'CONFIGS')
 const softwareConfig = 'software_config.json'
 
-/** 插件启动时注入：Mirror 酱 CDK 的加密库与插件数据目录。 */
-const runtime: { vault?: CredentialVault; dataDir?: string } = {}
-export function configureBaahRuntime(vault: CredentialVault, dataDir: string) {
-  runtime.vault = vault
+/** 插件启动时注入：插件数据目录。 */
+const runtime: { dataDir?: string } = {}
+export function configureBaahRuntime(dataDir: string) {
   runtime.dataDir = dataDir
-  return () => { runtime.vault = undefined; runtime.dataDir = undefined }
-}
-const cdkContext = 'baah:mirror-cdk'
-
-function isSecret(value: unknown): value is EncryptedCredential {
-  return !!value && typeof value === 'object' && (value as EncryptedCredential).version === 1
-    && ['nonce', 'cipher', 'tag'].every(key => typeof (value as Record<string, unknown>)[key] === 'string')
+  return () => { runtime.dataDir = undefined }
 }
 
-/** 解出托管保存的 Mirror 酱 CDK；未设置时返回空串。 */
-export async function baahMirrorCdk(config: Input) {
-  const secret = config.mirrorCdkSecret
-  if (!isSecret(secret) || !runtime.vault) return ''
-  return runtime.vault.reveal(cdkContext, secret)
+/** 解出宿主加密保存的 Mirror 酱 CDK；未设置时返回空串。解出的值由宿主在本次运行的输出中打码。 */
+export async function baahMirrorCdk(config: Input, options: Pick<RunOptions, 'credentials' | 'log'>) {
+  if (!isSealed(config.mirrorCdk)) return ''
+  if (!options.credentials) throw new Error('当前 AUTO-MAS 版本过旧，无法读取已保存的 Mirror 酱 CDK，请先更新 AUTO-MAS')
+  return await options.credentials.reveal('mirrorCdk').catch(() => {
+    options.log('无法读取已保存的 Mirror 酱 CDK，请重新填写')
+    return undefined
+  }) ?? ''
 }
 
 export async function baahProfiles(input: Input) { return profilesIn(configDirectory((await baahProgram(input)).installRoot)) }
@@ -196,7 +191,7 @@ async function runBaah(script: Script, options: RunOptions) {
     const channel = config.updateChannel === 'beta' ? 'beta' : 'stable'
     const root = requiredText(config, 'installRoot', 'BAAH 安装目录')
     const message = await updateBeforeRun({
-      root, dataDir: runtime.dataDir, channel, cdk: await baahMirrorCdk(config).catch(() => ''),
+      root, dataDir: runtime.dataDir, channel, cdk: await baahMirrorCdk(config, options),
       signal: options.signal, log: options.log,
       assertIdle: async () => {
         await assertWindowsProgramIdle(requiredText(config, 'command', 'BAAH.exe'), options.signal)
@@ -232,23 +227,6 @@ async function runBaah(script: Script, options: RunOptions) {
     tracker.finish(options.signal.aborted ? 'cancelled' : 'error', errorText(error))
     throw error
   }
-}
-
-/** 保存 Mirror 酱 CDK：留空沿用已保存的，勾选清除则删除。明文不进入托管配置。 */
-async function prepareCdk(input: Input, previous?: Input) {
-  const output: Input = { ...input }
-  const raw = typeof output.mirrorCdk === 'string' ? output.mirrorCdk.trim() : ''
-  const clear = output.clearMirrorCdk === true
-  delete output.mirrorCdk
-  delete output.clearMirrorCdk
-  if (raw && (raw.length > 256 || /[\s\u0000-\u001f]/u.test(raw))) throw new Error('Mirror 酱 CDK 格式无效')
-  if (clear) delete output.mirrorCdkSecret
-  else if (raw) {
-    if (!runtime.vault) throw new Error('BAAH 插件尚未就绪')
-    output.mirrorCdkSecret = await runtime.vault.seal(cdkContext, raw)
-  } else if (isSecret(previous?.mirrorCdkSecret)) output.mirrorCdkSecret = previous.mirrorCdkSecret
-  else delete output.mirrorCdkSecret
-  return output
 }
 
 /** 原版 BAAHConfig / BAAHUserConfig 到本专项字段。加密保存的 Mirror 酱 CDK 不迁移。 */
@@ -292,7 +270,6 @@ export const baah: AdapterSpec = {
       options: [{ value: 'stable', label: '稳定版' }, { value: 'beta', label: '公测版' }] },
     { key: 'mirrorCdk', label: 'Mirror 酱 CDK', kind: 'password', visibleWhen: updateEnabled, section: updateSection,
       hint: '可选，失败时改用 GitHub。已保存的内容不会回显，留空保持不变。' },
-    { key: 'clearMirrorCdk', label: '清除已保存的 Mirror 酱 CDK', kind: 'boolean', visibleWhen: updateEnabled, section: updateSection },
   ],
   scriptSections: [
     { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
@@ -336,15 +313,16 @@ export const baah: AdapterSpec = {
       ], submitLabel: '恢复原生档案', result: true,
     },
   ],
-  prepare: async (input, previous) => {
+  prepare: async input => {
     const paths = await baahProgram(input)
     const channel = input.updateChannel ?? 'stable'
     if (channel !== 'stable' && channel !== 'beta') throw new Error('BAAH 更新通道无效')
-    const config = await prepareCdk({
+    // 宿主在 prepare 之前已加密 CDK，这里只原样保留其密文。
+    const config: Input = {
       ...paths, profile: requiredText(input, 'profile', 'BAAH 配置名称'),
       manageConfig: input.manageConfig !== false, pushLog: input.pushLog !== false, takeoverUpdate: input.takeoverUpdate === true,
-      updateChannel: channel, mirrorCdk: input.mirrorCdk, clearMirrorCdk: input.clearMirrorCdk,
-    }, previous)
+      updateChannel: channel, ...isSealed(input.mirrorCdk) && { mirrorCdk: input.mirrorCdk },
+    }
     await blueArchiveLaunch(config, {})
     return config
   },
