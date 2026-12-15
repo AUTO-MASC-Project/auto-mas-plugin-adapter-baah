@@ -2,16 +2,16 @@ import type { AdapterTaskEvent, RunResult } from '@auto-mas/plugin-sdk/server/ru
 
 /**
  * BAAH 的任务节点由三类日志行刻画（依据 BAAH 2.4.x 实测日志与上游 push_log 规则）：
- *   执行任务<名>                            任务开始
+ *   执行任务<名> / Run task <名>             任务开始
  *   任务<名>执行结束                         任务正常结束
  *   任务<名>执行前条件不成立或超时，跳过此任务   任务被跳过
  * BAAH 没有单任务失败日志：异常会终止整个运行，由顶层输出「运行出错: <原因>」。
  */
 const taskName = '[A-Za-z0-9_]+'
-const started = new RegExp(`执行任务(${taskName})(?![A-Za-z0-9_])`, 'u')
-const finished = new RegExp(`任务(${taskName})执行结束`, 'u')
-const skipped = new RegExp(`任务(${taskName})执行前条件不成立或超时`, 'u')
-const failure = /运行出错:\s*(.+)/u
+const started = new RegExp(`(?:执行任务|Run task )(${taskName})(?![A-Za-z0-9_])`, 'u')
+const finished = new RegExp(`任务(${taskName})执行结束|Task (${taskName}) execution completed`, 'u')
+const skipped = new RegExp(`任务(${taskName})执行前条件不成立或超时|The condition before the task (${taskName}) is not met or timed out`, 'u')
+const failure = /(?:运行出错|Error occurred):\s*(.+)/u
 const maxRows = 200
 const rank = { completed: 1, skipped: 2, failed: 3 } as const
 type Status = keyof typeof rank
@@ -26,9 +26,9 @@ export function parseBaahLine(line: string): BaahLine | undefined {
   const error = failure.exec(line)
   if (error) return { kind: 'error', reason: error[1].trim().slice(0, 400) }
   const skip = skipped.exec(line)
-  if (skip) return { kind: 'skip', task: skip[1] }
+  if (skip) return { kind: 'skip', task: skip[1] ?? skip[2] }
   const end = finished.exec(line)
-  if (end) return { kind: 'end', task: end[1] }
+  if (end) return { kind: 'end', task: end[1] ?? end[2] }
   const start = started.exec(line)
   if (start) return { kind: 'start', task: start[1] }
 }
