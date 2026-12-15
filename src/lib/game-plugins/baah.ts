@@ -209,11 +209,11 @@ async function runBaah(script: Script, options: RunOptions) {
   }
   if (config.manageConfig !== false) {
     if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管 BAAH 配置，请先更新 AUTO-MAS')
-    const address = (script as { address?: unknown }).address
+    const serial = options.target?.kind === 'emulator' ? options.target.adb.serial : undefined
     try {
       await applyManagedConfig(options.files, [
         { path: join(configDirectory(launch.cwd), launch.args[0]),
-          values: { ...managedUserValues, ...deviceValues(typeof address === 'string' ? address : undefined) } },
+          values: { ...managedUserValues, ...deviceValues(serial) } },
         { path: join(softwareDirectory(launch.cwd), softwareConfig), values: managedSoftwareValues },
       ])
     } catch (error) {
@@ -287,7 +287,7 @@ export const baah: AdapterSpec = {
     const name = [account.profile, config.profile].find(value => typeof value === 'string' && value.trim()) as string | undefined
     return name ? [{ text: `配置：${name.trim().replace(/\.json$/iu, '')}`, tone: 'info' }] : []
   },
-  usesAccountAdbTarget: () => true,
+  targets: { supports: [{ kind: 'emulator' }, { kind: 'other', note: '由 BAAH 按自身配置连接设备' }] },
   fromLegacy: baahFromLegacy,
   detailComponents: script => [
     { type: 'metrics', title: '检测原生配置', query: 'baah.native.info', queryInput: { scriptId: script.id } },
