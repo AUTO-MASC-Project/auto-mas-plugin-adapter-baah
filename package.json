@@ -42,12 +42,12 @@
       "cordis": "4.0.0-rc.13",
       "jsonc-parser": "~3.3.1",
       "schemastery": "~3.18.0",
-      "@auto-mas/plugin-sdk": "~0.1.0"
+      "@auto-mas/plugin-sdk": "~0.1.4"
     }
   },
   "peerDependencies": {
-    "@auto-mas/plugin-sdk": "~0.1.0",
-    "@auto-mas/runtime": "^0.11.1"
+    "@auto-mas/plugin-sdk": "~0.1.4",
+    "@auto-mas/runtime": "^0.11.5"
   },
   "packageManager": "yarn@4.14.1",
   "scripts": {

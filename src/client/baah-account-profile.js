@@ -1,18 +1,3 @@
-async function request(kind, id, input, signal) {
-  const response = await fetch(`/api/ui/v1/${kind}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, input }),
-    signal,
-  })
-  const result = await response.json()
-  if (!response.ok || result.error) {
-    if (response.status === 401 && !signal.aborted) window.dispatchEvent(new Event('cordis-auth-required'))
-    throw new Error(result.error || 'BAAH 配置操作失败')
-  }
-  return result.data
-}
-
 export function mount(element, initialContext) {
   const select = document.createElement('select')
   select.setAttribute('aria-label', 'BAAH 配置')
@@ -58,12 +43,12 @@ export function mount(element, initialContext) {
     let created
     try {
       if (create) {
-        const { name } = await request('actions', 'baah.recommended.for-account', input, controller.signal)
+        const { name } = await context.act('baah.recommended.for-account', input)
         if (controller.signal.aborted) return
         created = name
         if (!options.some(option => option.value === name)) options.push({ label: name, value: name })
       }
-      const profiles = await request('query', 'baah.account.profiles', input, controller.signal)
+      const profiles = await context.query('baah.account.profiles', input, controller.signal)
       if (controller.signal.aborted) return
       options = profiles
       status.textContent = created ? `已生成「${created}」。请在 BAAH 中核对区服与设备，再显式选择并保存。` : ''

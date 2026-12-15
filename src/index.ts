@@ -2,9 +2,9 @@ import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { baah, baahNativeConfiguration, configureBaahRuntime, describeBaahBackup, baahPipelines, baahProfiles, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
-import { scopedProfileOptions } from './shared/game-plugins/profile-options.ts'
+import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
+import { scopedProfileOptions } from '@auto-mas/plugin-sdk/server/profile-options'
 import { windowsOnly } from './shared/game-plugins/native.ts'
-import { registerNativeConfiguration } from './shared/game-plugins/native-config.ts'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
@@ -16,11 +16,9 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
       const registry = ui(scope)
-      const workspaceAccess: { capability: 'workspace.manage'; scriptId?: string } = { capability: 'workspace.manage' }
-      const supportsWorkspaceAccess = 'supportsAccountScopes' in registry
-      registry.client(scope, 'builtin:field.baah-account-profile', {
+      registry.fieldEditor(scope, 'baah-account-profile', {
         root: fileURLToPath(new URL('./client/', import.meta.url)), entry: 'baah-account-profile.js',
-        access: supportsWorkspaceAccess ? workspaceAccess : undefined,
+        access: { capability: 'workspace.manage' },
       })
       const configFor = (input: Input) => {
         const script = scripts.get(text(input, 'scriptId', '托管 ID'))
@@ -36,10 +34,10 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
           if (unavailable) throw new Error(unavailable)
           return { name: await createBaahRecommended(configFor(input)) }
         },
-      }, supportsWorkspaceAccess ? {
+      }, {
         queries: { 'baah.account.profiles': accountProfileAccess },
         actions: { 'baah.recommended.for-account': accountProfileAccess },
-      } : undefined)
+      })
     })
     ctx.inject(['mas.ui'], scope => ui(scope).panel(scope, baah.id, [
       { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended', result: true, submitLabel: '生成推荐配置',

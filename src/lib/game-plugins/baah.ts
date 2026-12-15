@@ -7,8 +7,8 @@ import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { assertWindowsProgramIdle, configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { archiveNativeConfiguration, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
-import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
+import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
+import { profileOption, profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
 import { baahRecommended } from './baah-recommended.ts'
 import { applyManagedConfig, baahIdle, deviceValues, managedSoftwareValues, managedUserValues } from './baah-managed.ts'
 import { BaahTaskTracker } from './baah-tasks.ts'
@@ -275,7 +275,14 @@ export const baah: AdapterSpec = {
     { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
     { title: updateSection, description: '运行前自动检查并安装 BAAH 更新。', collapsed: true },
   ],
-  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'baah-account-profile' }],
+  // Mirrors configName (native.ts) so the account form flags names BAAH cannot load before a run does.
+  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile',
+    pattern: '(?!\\s*-)[^/\\\\:*?"<>|\\u0000-\\u001f]*(?<!\\.\\s*)', patternHint: '不能以 - 开头或以 . 结尾，不能包含 / \\ : * ? " < > |' }],
+  exceptions: [{
+    kind: 'ui.editor', summary: 'BAAH 配置选择由插件自带的编辑器提供',
+    reason: '需要按所属托管读取 BAAH_CONFIGS 中的配置列表，并能在同一处一键生成推荐配置后刷新列表供选择，声明式下拉字段表达不了。',
+    scope: ['profile'],
+  }],
   accountTags: (config, account) => {
     const name = [account.profile, config.profile].find(value => typeof value === 'string' && value.trim()) as string | undefined
     return name ? [{ text: `配置：${name.trim().replace(/\.json$/iu, '')}`, tone: 'info' }] : []
