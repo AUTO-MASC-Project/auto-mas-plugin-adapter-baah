@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { applyEdits, modify } from 'jsonc-parser'
+import { lstat, readFile } from 'node:fs/promises'
+import { join, sep } from 'node:path'
+import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
+import { assertWindowsProgramIdle } from '../../shared/game-plugins/native.ts'
 
 /**
- * BAAH 托管配置：运行前写入关键项，运行结束后按键还原。
+ * BAAH 托管配置：运行前经宿主的托管文件会话写入关键项，运行结束后由宿主按键还原，崩溃后由宿主恢复。
  * 取值与上游 AUTO-MAS-BAAH-Adapter 的 MANAGED_USER_VALUES / MANAGED_SOFTWARE_VALUES 保持一致。
- * BAAH 读取配置时会吞掉所有异常并退回默认值，所以写盘前后都要自校验，且不能带 BOM。
+ * BAAH 读取配置时会吞掉所有异常并退回默认值，所以写盘前要自校验，且运行期间不能带 BOM。
  */
 type Value = string | number | boolean
 export type ManagedValues = Record<string, Value>
@@ -45,13 +45,9 @@ export function deviceValues(address: string | undefined): ManagedValues {
   return { ...managedDeviceValues, TARGET_IP_PATH: host, TARGET_PORT: Number(port) }
 }
 
-type Change = { had: boolean; original?: unknown; managed: Value }
-type FileChanges = { path: string; changes: Record<string, Change>; existed: boolean }
-type Journal = { id: string; files: FileChanges[] }
-
 function parseObject(text: string, path: string): Record<string, unknown> {
   let parsed: unknown
-  try { parsed = JSON.parse(text.replace(/^﻿/u, '')) }
+  try { parsed = JSON.parse(text.replace(/^\uFEFF/u, '')) }
   catch (error) { throw new Error(`BAAH 配置内容损坏，无法解析：${path}`, { cause: error }) }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`BAAH 配置顶层不是对象：${path}`)
   return parsed as Record<string, unknown>
@@ -67,113 +63,43 @@ async function readText(path: string) {
   return readFile(path, 'utf8')
 }
 
-async function writeText(path: string, text: string) {
-  JSON.parse(text)
-  await mkdir(dirname(path), { recursive: true })
-  const temporary = `${path}.masc.tmp`
-  await writeFile(temporary, text, 'utf8')
-  try { await rename(temporary, path) }
-  catch (error) {
-    await unlink(temporary).catch(() => {})
-    throw error
-  }
-}
-
-function edit(text: string, key: string, value: unknown) {
-  return applyEdits(text, modify(text, [key], value, { formattingOptions: { insertSpaces: true, tabSize: 4 } }))
-}
-
-async function prepareFile(path: string, values: ManagedValues): Promise<{ file: FileChanges; text: string } | undefined> {
-  const source = await readText(path)
-  const current = source === undefined ? {} : parseObject(source, path)
-  const changes: Record<string, Change> = {}
-  let text = source === undefined ? '{}' : source.replace(/^﻿/u, '')
-  const stripped = source !== undefined && source.charCodeAt(0) === 0xFEFF
-  for (const [key, managed] of Object.entries(values)) {
-    if (Object.hasOwn(current, key) && current[key] === managed) continue
-    changes[key] = { had: Object.hasOwn(current, key), original: current[key], managed }
-    text = edit(text, key, managed)
-  }
-  if (!Object.keys(changes).length && !stripped) return undefined
-  return { file: { path, changes, existed: source !== undefined }, text }
-}
-
-async function restoreFile(file: FileChanges) {
-  const source = await readText(file.path)
-  if (source === undefined) return
-  const current = parseObject(source, file.path)
-  let text = source.replace(/^﻿/u, '')
-  let changed = false
-  for (const [key, change] of Object.entries(file.changes)) {
-    // 运行期间 BAAH 或用户改过的键不再回滚，避免覆盖他们的修改
-    if (!Object.hasOwn(current, key) || current[key] !== change.managed) continue
-    text = edit(text, key, change.had ? change.original : undefined)
-    changed = true
-  }
-  if (!changed) return
-  // 配置本是本次运行新建的，且已无其他内容：删除而不是留下空文件
-  if (!file.existed && !Object.keys(parseObject(text, file.path)).length) await unlink(file.path)
-  else await writeText(file.path, text)
-}
-
-const journalName = (path: string) => `${createHash('sha256').update(path.toLowerCase()).digest('hex').slice(0, 24)}.json`
-
-async function discard(directory: string, name: string) { await unlink(join(directory, name)).catch(() => {}) }
-
-/** 恢复上次异常中断（崩溃、强杀）后遗留的托管取值。恢复失败时保留日志以便下次重试。 */
-export async function recoverManagedConfig(journalDirectory: string, log: (line: string) => void = () => {}) {
-  const names = await readdir(journalDirectory).catch(() => [] as string[])
-  for (const name of names.filter(entry => entry.endsWith('.json'))) {
-    try {
-      const journal = JSON.parse(await readFile(join(journalDirectory, name), 'utf8')) as Journal
-      for (const file of journal.files) await restoreFile(file)
-      await discard(journalDirectory, name)
-      log('已恢复上次中断运行遗留的 BAAH 托管配置')
-    } catch (error) {
-      log(`恢复遗留的 BAAH 托管配置失败：${(error as Error).message}`)
-    }
-  }
-}
-
-export type ManagedSession = { restore(): Promise<string[]> }
-
 /**
- * 写入托管项并返回还原句柄。任一文件写入失败会回滚已写入的文件并抛出。
- * 先把全部配置读完再动手：读取阶段不改任何文件，不会留下半托管状态。
+ * 通过宿主会话写入托管项；已是托管值的键不动。
+ * 先把全部配置读完并校验再动手：读取阶段不改任何文件，不会留下半托管状态。
  */
-export async function applyManagedConfig(journalDirectory: string,
-  targets: { path: string; values: ManagedValues }[]): Promise<ManagedSession> {
-  await recoverManagedConfig(journalDirectory)
-  const prepared: NonNullable<Awaited<ReturnType<typeof prepareFile>>>[] = []
+export async function applyManagedConfig(files: ManagedFiles, targets: { path: string; values: ManagedValues }[]) {
+  const prepared: { path: string; bom: boolean; leaves: [string[], Value][] }[] = []
   for (const target of targets) {
-    const item = await prepareFile(target.path, target.values)
-    if (item) prepared.push(item)
+    const source = await readText(target.path)
+    const current = source === undefined ? {} : parseObject(source, target.path)
+    const leaves = Object.entries(target.values)
+      .filter(([key, managed]) => !Object.hasOwn(current, key) || current[key] !== managed)
+      .map(([key, managed]): [string[], Value] => [[key], managed])
+    const bom = source?.charCodeAt(0) === 0xFEFF
+    if (leaves.length || bom) prepared.push({ path: target.path, bom, leaves })
   }
-  if (!prepared.length) return { restore: async () => [] }
-  const id = journalName(prepared.map(item => item.file.path).join('\0'))
-  const journal: Journal = { id, files: prepared.map(item => item.file) }
-  await mkdir(journalDirectory, { recursive: true })
-  await writeFile(join(journalDirectory, id), JSON.stringify(journal), 'utf8')
-  const written: FileChanges[] = []
-  try {
-    for (const item of prepared) {
-      await writeText(item.file.path, item.text)
-      written.push(item.file)
-    }
-  } catch (error) {
-    for (const file of written) await restoreFile(file).catch(() => {})
-    await discard(journalDirectory, id)
-    throw error
+  for (const item of prepared) {
+    // BAAH 读不了带 BOM 的配置：运行期间去掉，结束后由宿主放回
+    if (item.bom) await files.replace(item.path, /^\uFEFF/u, () => '')
+    if (item.leaves.length) await files.patch(item.path, item.leaves, { format: 'json', create: true })
   }
-  return {
-    async restore() {
-      const failures: string[] = []
-      for (const file of journal.files) {
-        try { await restoreFile(file) }
-        catch (error) { failures.push(`${file.path.split(/[\\/]/u).pop()}（${(error as Error).message}）`) }
-      }
-      if (!failures.length) await discard(journalDirectory, id)
-      return failures
-    },
+}
+
+/** 托管文件所在的 BAAH 安装目录：BAAH_CONFIGS/<配置>.json 或 DATA/CONFIGS/software_config.json 的上级。 */
+function installRootOf(file: string) {
+  const parts = file.split(/[\\/]/u)
+  const index = parts.findLastIndex((part, at) => /^BAAH_CONFIGS$/iu.test(part)
+    || /^DATA$/iu.test(part) && /^CONFIGS$/iu.test(parts[at + 1] ?? ''))
+  return index > 0 ? parts.slice(0, index).join(sep) : undefined
+}
+
+/** 宿主恢复遗留托管值前的空闲检查：对应安装目录的 BAAH.exe 未在运行。 */
+export async function baahIdle(files: string[]): Promise<true | string> {
+  if (process.platform !== 'win32') return true
+  const roots = new Set(files.map(installRootOf).filter(root => root !== undefined))
+  for (const root of roots) {
+    try { await assertWindowsProgramIdle(join(root, 'BAAH.exe'), AbortSignal.timeout(10_000)) }
+    catch (error) { return error instanceof Error ? error.message : String(error) }
   }
+  return true
 }

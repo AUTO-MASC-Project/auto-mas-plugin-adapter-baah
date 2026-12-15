@@ -11,7 +11,7 @@ import { assertWindowsProgramIdle, configName, executableField, existingPath, na
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
 import { profileOption, profilesIn } from '../../shared/game-plugins/profile-options.ts'
 import { baahRecommended } from './baah-recommended.ts'
-import { applyManagedConfig, deviceValues, managedSoftwareValues, managedUserValues, type ManagedSession } from './baah-managed.ts'
+import { applyManagedConfig, baahIdle, deviceValues, managedSoftwareValues, managedUserValues } from './baah-managed.ts'
 import { BaahTaskTracker } from './baah-tasks.ts'
 import { updateBeforeRun } from './baah-update.ts'
 
@@ -20,13 +20,12 @@ const configDirectory = (root: string) => join(root, 'BAAH_CONFIGS')
 const softwareDirectory = (root: string) => join(root, 'DATA', 'CONFIGS')
 const softwareConfig = 'software_config.json'
 
-/** 插件启动时注入：托管配置的崩溃恢复日志目录与 Mirror 酱 CDK 的加密库。 */
-const runtime: { journal?: string; vault?: CredentialVault; dataDir?: string } = {}
-export function configureBaahRuntime(journal: string, vault: CredentialVault, dataDir: string) {
-  runtime.journal = journal
+/** 插件启动时注入：Mirror 酱 CDK 的加密库与插件数据目录。 */
+const runtime: { vault?: CredentialVault; dataDir?: string } = {}
+export function configureBaahRuntime(vault: CredentialVault, dataDir: string) {
   runtime.vault = vault
   runtime.dataDir = dataDir
-  return () => { runtime.journal = undefined; runtime.vault = undefined; runtime.dataDir = undefined }
+  return () => { runtime.vault = undefined; runtime.dataDir = undefined }
 }
 const cdkContext = 'baah:mirror-cdk'
 
@@ -187,7 +186,7 @@ export async function blueArchiveLaunch(config: Input, account: Input) {
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
 
-/** 单次尝试：运行前归档 → 写入托管项 → 启动并跟读日志 → 还原托管项。重试与日志停滞超时由宿主负责。 */
+/** 单次尝试：运行前归档 → 写入托管项 → 启动并跟读日志。托管项的还原、重试与日志停滞超时由宿主负责。 */
 async function runBaah(script: Script, options: RunOptions) {
   options.signal.throwIfAborted()
   const config = script.adapterConfig as Input ?? {}
@@ -213,12 +212,11 @@ async function runBaah(script: Script, options: RunOptions) {
   } catch (error) {
     options.log(`运行前归档 BAAH 配置失败，已跳过：${errorText(error)}`)
   }
-  let session: ManagedSession | undefined
   if (config.manageConfig !== false) {
-    if (!runtime.journal) throw new Error('BAAH 插件尚未就绪')
+    if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管 BAAH 配置，请先更新 AUTO-MAS')
     const address = (script as { address?: unknown }).address
     try {
-      session = await applyManagedConfig(runtime.journal, [
+      await applyManagedConfig(options.files, [
         { path: join(configDirectory(launch.cwd), launch.args[0]),
           values: { ...managedUserValues, ...deviceValues(typeof address === 'string' ? address : undefined) } },
         { path: join(softwareDirectory(launch.cwd), softwareConfig), values: managedSoftwareValues },
@@ -233,13 +231,6 @@ async function runBaah(script: Script, options: RunOptions) {
   } catch (error) {
     tracker.finish(options.signal.aborted ? 'cancelled' : 'error', errorText(error))
     throw error
-  } finally {
-    const failures = await session?.restore().catch(error => [errorText(error)]) ?? []
-    if (failures.length) {
-      const text = `恢复 BAAH 配置失败，请检查配置文件是否可写：${failures.join('；')}`
-      options.log(text)
-      options.notice?.({ key: 'baah-restore', title: 'BAAH 配置未能还原', text: text.slice(0, 500), failed: true })
-    }
   }
 }
 
@@ -285,6 +276,7 @@ const scriptProfile = (script: Script) => optionalText(script.adapterConfig as I
 
 export const baah: AdapterSpec = {
   id: 'baah', title: '蔚蓝档案 · BAAH 原生配置', group: '游戏专项', supports: windowsOnly,
+  isolation: { mode: 'managed', idle: baahIdle },
   description: '运行 BAAH_CONFIGS 内的配置。运行时托管自动退出、日志落盘与目标设备，结束后还原。',
   runDefaults: { attempts: 2, idleMinutes: 60 },
   scriptFields: [
