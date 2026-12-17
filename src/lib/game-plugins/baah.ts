@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import { isSealed, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
@@ -256,6 +257,10 @@ export function baahFromLegacy(legacy: { type: string; config: Input }, scope: '
 const updateEnabled = { key: 'takeoverUpdate', equals: true }
 const managedSection = '托管与报告'
 const updateSection = '自动更新'
+const gameServers = [{ value: 'cn', label: '国服' }, { value: 'jp', label: '日服' }, { value: 'global', label: '国际服' }]
+// Server reset times: CN UTC+8, JP and Global UTC+9, all at 04:00 server time.
+const gameClocks = { cn: serverClock('国服', 8, 4), jp: serverClock('日服', 9, 4), global: serverClock('国际服', 9, 4) }
+const gameServer = (value: unknown): keyof typeof gameClocks => value === 'jp' || value === 'global' ? value : 'cn'
 const scriptProfile = (script: Script) => optionalText(script.adapterConfig as Input ?? {}, 'profile').replace(/\.json$/iu, '')
 
 export const baah: AdapterSpec = {
@@ -266,6 +271,8 @@ export const baah: AdapterSpec = {
   scriptFields: [
     executableField('BAAH.exe'),
     profileOption('profile', '默认配置名称', 'baah.profiles', 'command', true),
+    { key: 'gameServer', label: '游戏服务器', kind: 'select', default: 'cn', options: gameServers,
+      hint: '决定计划表按哪个服务器的 04:00 换日。' },
     { key: 'manageConfig', label: '托管运行所需的关键配置项', kind: 'boolean', default: true, section: managedSection,
       hint: '运行前写入自动退出、关闭 BAAH 自身重试与通知、日志落盘，并按关联设备写入目标设备；结束后还原。' },
     { key: 'pushLog', label: '在任务报告中展示任务节点详情', kind: 'boolean', default: true, section: managedSection,
@@ -282,7 +289,7 @@ export const baah: AdapterSpec = {
     { title: updateSection, description: '运行前自动检查并安装 BAAH 更新。', collapsed: true },
   ],
   // Mirrors configName (native.ts) so the account form flags names BAAH cannot load before a run does.
-  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile',
+  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile', plannable: true,
     pattern: '(?!\\s*-)[^/\\\\:*?"<>|\\u0000-\\u001f]*(?<!\\.\\s*)', patternHint: '不能以 - 开头或以 . 结尾，不能包含 / \\ : * ? " < > |' }],
   exceptions: [{
     kind: 'ui.editor', summary: 'BAAH 配置选择由插件自带的编辑器提供',
@@ -316,6 +323,7 @@ export const baah: AdapterSpec = {
     const name = [account.profile, config.profile].find(value => typeof value === 'string' && value.trim()) as string | undefined
     return name ? [{ text: `配置：${name.trim().replace(/\.json$/iu, '')}`, tone: 'info' }] : []
   },
+  gameClock: ({ script }) => gameClocks[gameServer(script.gameServer)],
   targets: { supports: [{ kind: 'emulator' }, { kind: 'other', note: '由 BAAH 按自身配置连接设备' }] },
   fromLegacy: baahFromLegacy,
   detailComponents: script => [
@@ -353,11 +361,13 @@ export const baah: AdapterSpec = {
     const paths = await baahProgram(input)
     const channel = input.updateChannel ?? 'stable'
     if (channel !== 'stable' && channel !== 'beta') throw new Error('BAAH 更新通道无效')
+    const server = input.gameServer ?? 'cn'
+    if (server !== 'cn' && server !== 'jp' && server !== 'global') throw new Error('游戏服务器无效')
     // 宿主在 prepare 之前已加密 CDK，这里只原样保留其密文。
     const config: Input = {
       ...paths, profile: requiredText(input, 'profile', 'BAAH 配置名称'),
       manageConfig: input.manageConfig !== false, pushLog: input.pushLog !== false, takeoverUpdate: input.takeoverUpdate === true,
-      updateChannel: channel, ...isSealed(input.mirrorCdk) && { mirrorCdk: input.mirrorCdk },
+      gameServer: server, updateChannel: channel, ...isSealed(input.mirrorCdk) && { mirrorCdk: input.mirrorCdk },
     }
     await blueArchiveLaunch(config, {})
     return config
