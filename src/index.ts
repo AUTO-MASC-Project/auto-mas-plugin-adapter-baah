@@ -1,16 +1,14 @@
 import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
-import { baah, baahNativeConfiguration, configureBaahRuntime, describeBaahBackup, baahPipelines, baahProfiles, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
+import { baah, baahNativeConfiguration, baahScriptAccess, configureBaahRuntime, describeBaahBackup, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
 import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
-import { scopedProfileOptions } from '@auto-mas/plugin-sdk/server/profile-options'
 import { windowsOnly } from './shared/game-plugins/native.ts'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 
 export default function createFeature({ dataDir }: FeatureRuntime) {
   return adapterFeature(baah, { icon: new URL('./assets/baah.png', import.meta.url), apply(ctx) {
-    scopedProfileOptions(ctx, baah.id, 'baah.profiles', baahProfiles)
     registerNativeConfiguration(ctx, dataDir, baah.id, baahNativeConfiguration, updateBaahPipeline, describeBaahBackup)
     ctx.effect(() => configureBaahRuntime(dataDir))
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
@@ -25,18 +23,14 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
         if (!script || script.adapter !== baah.id) throw new Error('未找到对应 BAAH 托管')
         return script.adapterConfig as Input ?? {}
       }
-      registry.scope(scope, undefined, {
-        'baah.pipelines': input => baahPipelines(configFor(input), input.profile),
-        'baah.account.profiles': input => baahProfiles(configFor(input)),
-      }, {
+      registry.scope(scope, undefined, {}, {
         async 'baah.recommended.for-account'(input) {
           const unavailable = windowsOnly()
           if (unavailable) throw new Error(unavailable)
           return { name: await createBaahRecommended(configFor(input)) }
         },
       }, {
-        queries: { 'baah.account.profiles': accountProfileAccess },
-        actions: { 'baah.recommended.for-account': accountProfileAccess },
+        actions: { 'baah.recommended.for-account': baahScriptAccess },
       })
     })
     ctx.inject(['mas.ui'], scope => ui(scope).panel(scope, baah.id, [
@@ -48,10 +42,4 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
       return { name: await createBaahRecommended(input) }
     } }))
   } })
-}
-
-function accountProfileAccess(input: Input) {
-  if (typeof input.scriptId === 'string' && /^[\w-]+$/u.test(input.scriptId)) {
-    return { capability: 'workspace.manage' as const, scriptId: input.scriptId }
-  }
 }

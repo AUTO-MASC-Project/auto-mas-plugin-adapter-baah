@@ -4,11 +4,12 @@ import { join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import { isSealed, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { assertWindowsProgramIdle, configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
-import { profileOption, profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
+import { profileOption, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { baahRecommended } from './baah-recommended.ts'
 import { applyManagedConfig, baahIdle, deviceValues, managedSoftwareValues, managedUserValues } from './baah-managed.ts'
 import { BaahTaskTracker } from './baah-tasks.ts'
@@ -35,8 +36,6 @@ export async function baahMirrorCdk(config: Input, options: Pick<RunOptions, 'cr
     return undefined
   }) ?? ''
 }
-
-export async function baahProfiles(input: Input) { return profilesIn(configDirectory((await baahProgram(input)).installRoot)) }
 
 export async function createBaahRecommended(input: Input) {
   const directory = configDirectory((await baahProgram(input)).installRoot)
@@ -149,12 +148,19 @@ function profilePipelines(contents: string, filename: string) {
   return { json, options }
 }
 
-export async function baahPipelines(config: Input, profile?: unknown) {
-  try {
-    const source = await baahNativeConfiguration(config, { profile })
-    const { options } = profilePipelines(await readNativeConfigurationFile(source), source.file)
-    return options.map(({ value, label }) => ({ value, label }))
-  } catch { return [] }
+/** Guards queries and actions that name a BAAH script: managing that script is enough. */
+export function baahScriptAccess(input: Input) {
+  if (typeof input.scriptId === 'string' && /^[\w-]+$/u.test(input.scriptId)) {
+    return { capability: 'workspace.manage' as const, scriptId: input.scriptId }
+  }
+}
+
+const pipelineSource = (context: OptionContext) => baahNativeConfiguration(context.config, { profile: context.values.profile })
+
+async function baahPipelines(context: OptionContext) {
+  const source = await pipelineSource(context)
+  const { options } = profilePipelines(await readNativeConfigurationFile(source), source.file)
+  return options.map(({ value, label }) => ({ value, label }))
 }
 
 export function updateBaahPipeline(contents: string, input: Input, filename: string) {
@@ -282,7 +288,30 @@ export const baah: AdapterSpec = {
     kind: 'ui.editor', summary: 'BAAH 配置选择由插件自带的编辑器提供',
     reason: '需要按所属托管读取 BAAH_CONFIGS 中的配置列表，并能在同一处一键生成推荐配置后刷新列表供选择，声明式下拉字段表达不了。',
     scope: ['profile'],
+  }, {
+    kind: 'option.local-format', summary: 'BAAH 原生流程列表读取 BAAH 配置文件的私有结构',
+    reason: '流程来自配置文件中 TASK_ORDER_GROUP.ALL_PIPELINES 的 TASK_PIPELINE / TASK_ONOFF，BAAH 没有公开的格式说明，更新后可能读不出来。',
+    scope: ['baah.pipelines'],
   }],
+  optionSources: {
+    // The account editor queries this by scriptId, so managing that script is enough; the script form queries by command.
+    'baah.profiles': profileSource(async context => configDirectory((await baahProgram(context.config)).installRoot), undefined,
+      { access: input => baahScriptAccess(input) ?? { capability: 'workspace.manage' } }),
+    'baah.pipelines': {
+      localFormat: true,
+      cache: {
+        key: async context => {
+          const { root, file } = await pipelineSource(context)
+          return JSON.stringify([root, file])
+        },
+        watch: async context => {
+          const { directory, file } = await pipelineSource(context)
+          return [join(directory, file)]
+        },
+      },
+      resolve: baahPipelines,
+    },
+  },
   accountTags: (config, account) => {
     const name = [account.profile, config.profile].find(value => typeof value === 'string' && value.trim()) as string | undefined
     return name ? [{ text: `配置：${name.trim().replace(/\.json$/iu, '')}`, tone: 'info' }] : []

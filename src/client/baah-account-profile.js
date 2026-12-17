@@ -31,7 +31,7 @@ export function mount(element, initialContext) {
     reload.disabled = select.disabled
   }
 
-  async function run(create) {
+  async function run(create, refresh = create) {
     if (!context.scriptId) return
     pending?.abort()
     const controller = new AbortController()
@@ -39,19 +39,20 @@ export function mount(element, initialContext) {
     busy = true
     status.textContent = create ? '正在生成推荐配置…' : '正在读取配置列表…'
     render()
-    const input = { scriptId: context.scriptId }
     let created
     try {
       if (create) {
-        const { name } = await context.act('baah.recommended.for-account', input)
+        const { name } = await context.act('baah.recommended.for-account', { scriptId: context.scriptId })
         if (controller.signal.aborted) return
         created = name
         if (!options.some(option => option.value === name)) options.push({ label: name, value: name })
       }
-      const profiles = await context.query('baah.account.profiles', input, controller.signal)
+      const result = await context.options('baah.profiles', { values: { scriptId: context.scriptId }, refresh }, controller.signal)
       if (controller.signal.aborted) return
-      options = profiles
-      status.textContent = created ? `已生成「${created}」。请在 BAAH 中核对区服与设备，再显式选择并保存。` : ''
+      options = result.options
+      const problem = result.state === 'failed' ? `无法读取配置列表：${result.message ?? '未知错误'}`
+        : result.state === 'stale' ? `配置列表可能不是最新：${result.message ?? '未知原因'}` : ''
+      status.textContent = created ? `已生成「${created}」。请在 BAAH 中核对区服与设备，再显式选择并保存。${problem && `（${problem}）`}` : problem
     } catch (error) {
       if (!controller.signal.aborted) status.textContent = created ? `已生成「${created}」，刷新列表失败：${error.message}` : error.message
     } finally {
@@ -65,7 +66,7 @@ export function mount(element, initialContext) {
 
   select.onchange = () => context.onChange(select.value)
   generate.onclick = () => void run(true)
-  reload.onclick = () => void run(false)
+  reload.onclick = () => void run(false, true)
   render()
   void run(false)
   return {
