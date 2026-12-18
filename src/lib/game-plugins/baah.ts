@@ -2,44 +2,37 @@ import { link, mkdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
-import { isSealed, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
-import { assertWindowsProgramIdle, configName, executableField, existingPath, nativeAdapter, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
+import { configName, existingPath, nativeAdapter, optionalText, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import { profileOption, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { baahRecommended } from './baah-recommended.ts'
 import { applyManagedConfig, baahIdle, deviceValues, managedSoftwareValues, managedUserValues } from './baah-managed.ts'
 import { BaahTaskTracker } from './baah-tasks.ts'
-import { updateBeforeRun } from './baah-update.ts'
+import { baahKind } from './baah-program.ts'
 
-const baahProgram = (input: Input) => prepareExecutable(input, 'BAAH.exe', ['baah.exe'])
+/** BAAH.exe and the installation folder of the script program the script runs (`script.installation`). */
+async function baahProgram(installation: Pick<InstallationSnapshot, 'path'> | undefined) {
+  if (!installation?.path) throw new Error('请选择 BAAH（在「脚本程序」页登记）')
+  const command = await existingPath(join(installation.path, 'BAAH.exe'), 'BAAH.exe')
+  return { command, installRoot: installation.path }
+}
+/** The script configuration with the program paths the launch and native configuration read. */
+async function withProgram(config: Input, installation: Pick<InstallationSnapshot, 'path'> | undefined): Promise<Input> {
+  return { ...config, ...await baahProgram(installation) }
+}
 const configDirectory = (root: string) => join(root, 'BAAH_CONFIGS')
 const softwareDirectory = (root: string) => join(root, 'DATA', 'CONFIGS')
 const softwareConfig = 'software_config.json'
 
-/** 插件启动时注入：插件数据目录。 */
-const runtime: { dataDir?: string } = {}
-export function configureBaahRuntime(dataDir: string) {
-  runtime.dataDir = dataDir
-  return () => { runtime.dataDir = undefined }
-}
-
-/** 解出宿主加密保存的 Mirror 酱 CDK；未设置时返回空串。解出的值由宿主在本次运行的输出中打码。 */
-export async function baahMirrorCdk(config: Input, options: Pick<RunOptions, 'credentials' | 'log'>) {
-  if (!isSealed(config.mirrorCdk)) return ''
-  if (!options.credentials) throw new Error('当前 AUTO-MAS 版本过旧，无法读取已保存的 Mirror 酱 CDK，请先更新 AUTO-MAS')
-  return await options.credentials.reveal('mirrorCdk').catch(() => {
-    options.log('无法读取已保存的 Mirror 酱 CDK，请重新填写')
-    return undefined
-  }) ?? ''
-}
-
-export async function createBaahRecommended(input: Input) {
-  const directory = configDirectory((await baahProgram(input)).installRoot)
+export async function createBaahRecommended(installation: Pick<InstallationSnapshot, 'path'> | undefined) {
+  const directory = configDirectory((await baahProgram(installation)).installRoot)
   await mkdir(directory, { recursive: true })
   if ((await realpath(directory)).toLowerCase() !== directory.toLowerCase()) throw new Error('BAAH_CONFIGS 指向其他目录，请检查 BAAH 安装')
   const temporary = join(directory, `.mas-${randomUUID()}.tmp`)
@@ -66,8 +59,8 @@ function record(value: unknown): Input | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Input : undefined
 }
 
-export async function baahNativeConfiguration(config: Input, input: Input) {
-  const { command, installRoot: root } = await baahProgram(config)
+export async function baahNativeConfiguration(config: Input, input: Input, installation?: InstallationSnapshot) {
+  const { command, installRoot: root } = await baahProgram(installation)
   const file = profileFilename(config, input)
   if (file.toLowerCase() === softwareConfig) throw new Error('BAAH 配置名称不能与软件配置重名')
   return { root, directory: configDirectory(root), file, command,
@@ -156,7 +149,7 @@ export function baahScriptAccess(input: Input) {
   }
 }
 
-const pipelineSource = (context: OptionContext) => baahNativeConfiguration(context.config, { profile: context.values.profile })
+const pipelineSource = (context: OptionContext) => baahNativeConfiguration(context.config, { profile: context.values.profile }, context.installation)
 
 async function baahPipelines(context: OptionContext) {
   const source = await pipelineSource(context)
@@ -191,26 +184,12 @@ function errorText(error: unknown) { return error instanceof Error ? error.messa
 /** 单次尝试：运行前归档 → 写入托管项 → 启动并跟读日志。托管项的还原、重试与日志停滞超时由宿主负责。 */
 async function runBaah(script: Script, options: RunOptions) {
   options.signal.throwIfAborted()
-  const config = script.adapterConfig as Input ?? {}
+  const config = await withProgram(script.adapterConfig as Input ?? {}, script.installation)
   const account = script.accountConfig as Input ?? {}
-  if (config.takeoverUpdate === true && process.platform === 'win32') {
-    if (!runtime.dataDir) throw new Error('BAAH 插件尚未就绪')
-    const channel = config.updateChannel === 'beta' ? 'beta' : 'stable'
-    const root = requiredText(config, 'installRoot', 'BAAH 安装目录')
-    const message = await updateBeforeRun({
-      root, dataDir: runtime.dataDir, channel, cdk: await baahMirrorCdk(config, options),
-      signal: options.signal, log: options.log,
-      assertIdle: async () => {
-        await assertWindowsProgramIdle(requiredText(config, 'command', 'BAAH.exe'), options.signal)
-        await assertWindowsProgramIdle(join(root, 'BAAH_Updater.exe'), options.signal).catch(() => {})
-      },
-    })
-    options.log(message)
-  }
   const launch = await blueArchiveLaunch(config, account)
   const tracker = new BaahTaskTracker({ task: options.task, result: options.result }, config.pushLog !== false)
   try {
-    await archiveNativeConfiguration(baah.id, config, account, 'run')
+    await archiveNativeConfiguration(baah.id, config, account, 'run', script.installation)
   } catch (error) {
     options.log(`运行前归档 BAAH 配置失败，已跳过：${errorText(error)}`)
   }
@@ -236,7 +215,7 @@ async function runBaah(script: Script, options: RunOptions) {
   }
 }
 
-/** 原版 BAAHConfig / BAAHUserConfig 到本专项字段。加密保存的 Mirror 酱 CDK 不迁移。 */
+/** 原版 BAAHConfig / BAAHUserConfig 到本专项字段。BAAH 路径与更新设置属于脚本程序，不在这里迁移。 */
 export function baahFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
   const data = legacy.config
   if (scope === 'account') {
@@ -245,18 +224,13 @@ export function baahFromLegacy(legacy: { type: string; config: Input }, scope: '
     try { return { profile: configName(name.trim().replace(/\.json$/iu, ''), 'BAAH 配置') } } catch { return {} }
   }
   const script = record(data.Script) ?? {}
-  const update = record(data.Update) ?? {}
   const output: Input = {}
-  if (typeof script.BAAHPath === 'string' && /baah\.exe$/iu.test(script.BAAHPath.trim())) output.command = script.BAAHPath.trim()
-  const flags: [string, unknown][] = [['manageConfig', script.IfManageConfig], ['pushLog', script.PushLogEnabled], ['takeoverUpdate', update.TakeoverEnabled]]
+  const flags: [string, unknown][] = [['manageConfig', script.IfManageConfig], ['pushLog', script.PushLogEnabled]]
   for (const [key, value] of flags) if (typeof value === 'boolean') output[key] = value
-  if (update.Channel === 'stable' || update.Channel === 'beta') output.updateChannel = update.Channel
   return output
 }
 
-const updateEnabled = { key: 'takeoverUpdate', equals: true }
 const managedSection = '托管与报告'
-const updateSection = '自动更新'
 const gameServers = [{ value: 'cn', label: '国服' }, { value: 'jp', label: '日服' }, { value: 'global', label: '国际服' }]
 // Server reset times: CN UTC+8, JP and Global UTC+9, all at 04:00 server time.
 const gameClocks = { cn: serverClock('国服', 8, 4), jp: serverClock('日服', 9, 4), global: serverClock('国际服', 9, 4) }
@@ -266,27 +240,20 @@ const scriptProfile = (script: Script) => optionalText(script.adapterConfig as I
 export const baah: AdapterSpec = {
   id: 'baah', title: '蔚蓝档案 · BAAH 原生配置', group: '游戏专项', supports: windowsOnly,
   isolation: { mode: 'managed', idle: baahIdle },
+  installation: { kinds: [baahKind], required: true },
   description: '运行 BAAH_CONFIGS 内的配置。运行时托管自动退出、日志落盘与目标设备，结束后还原。',
   runDefaults: { attempts: 2, idleMinutes: 60 },
   scriptFields: [
-    executableField('BAAH.exe'),
-    profileOption('profile', '默认配置名称', 'baah.profiles', 'command', true),
+    profileOption('profile', '默认配置名称', 'baah.profiles', 'installationId', true),
     { key: 'gameServer', label: '游戏服务器', kind: 'select', default: 'cn', options: gameServers,
       hint: '决定计划表按哪个服务器的 04:00 换日。' },
     { key: 'manageConfig', label: '托管运行所需的关键配置项', kind: 'boolean', default: true, section: managedSection,
       hint: '运行前写入自动退出、关闭 BAAH 自身重试与通知、日志落盘，并按关联设备写入目标设备；结束后还原。' },
     { key: 'pushLog', label: '在任务报告中展示任务节点详情', kind: 'boolean', default: true, section: managedSection,
       hint: '按 BAAH 日志列出各任务的成功、跳过与失败，需要日志写入文件。' },
-    { key: 'takeoverUpdate', label: '运行前更新 BAAH', kind: 'boolean', default: false, section: updateSection,
-      hint: '下载并校验官方更新包后安装，不覆盖配置；下载失败时沿用当前版本。' },
-    { key: 'updateChannel', label: 'BAAH 更新通道', kind: 'select', default: 'stable', visibleWhen: updateEnabled, section: updateSection,
-      options: [{ value: 'stable', label: '稳定版' }, { value: 'beta', label: '公测版' }] },
-    { key: 'mirrorCdk', label: 'Mirror 酱 CDK', kind: 'password', visibleWhen: updateEnabled, section: updateSection,
-      hint: '可选，失败时改用 GitHub。已保存的内容不会回显，留空保持不变。' },
   ],
   scriptSections: [
     { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
-    { title: updateSection, description: '运行前自动检查并安装 BAAH 更新。', collapsed: true },
   ],
   // Mirrors configName (native.ts) so the account form flags names BAAH cannot load before a run does.
   accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile', plannable: true,
@@ -301,8 +268,8 @@ export const baah: AdapterSpec = {
     scope: ['baah.pipelines'],
   }],
   optionSources: {
-    // The account editor queries this by scriptId, so managing that script is enough; the script form queries by command.
-    'baah.profiles': profileSource(async context => configDirectory((await baahProgram(context.config)).installRoot), undefined,
+    // The account editor queries this by scriptId, so managing that script is enough; the script form queries by installationId.
+    'baah.profiles': profileSource(async context => configDirectory((await baahProgram(context.installation)).installRoot), undefined,
       { access: input => baahScriptAccess(input) ?? { capability: 'workspace.manage' } }),
     'baah.pipelines': {
       localFormat: true,
@@ -328,8 +295,8 @@ export const baah: AdapterSpec = {
   fromLegacy: baahFromLegacy,
   detailComponents: script => [
     { type: 'metrics', title: '检测原生配置', query: 'baah.native.info', queryInput: { scriptId: script.id } },
-    { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended',
-      fixed: { command: (script.adapterConfig as Input | undefined)?.command }, result: true, submitLabel: '生成推荐配置' },
+    { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended.for-account',
+      fixed: { scriptId: script.id }, result: true, submitLabel: '生成推荐配置' },
     { type: 'form', title: 'BAAH 原生任务流程', action: 'baah.native.edit', fixed: { scriptId: script.id },
       initial: { profile: scriptProfile(script) },
       fields: [
@@ -357,21 +324,16 @@ export const baah: AdapterSpec = {
       ], submitLabel: '恢复原生档案', result: true,
     },
   ],
-  prepare: async input => {
-    const paths = await baahProgram(input)
-    const channel = input.updateChannel ?? 'stable'
-    if (channel !== 'stable' && channel !== 'beta') throw new Error('BAAH 更新通道无效')
+  prepare: async (input, _previous, context) => {
     const server = input.gameServer ?? 'cn'
     if (server !== 'cn' && server !== 'jp' && server !== 'global') throw new Error('游戏服务器无效')
-    // 宿主在 prepare 之前已加密 CDK，这里只原样保留其密文。
     const config: Input = {
-      ...paths, profile: requiredText(input, 'profile', 'BAAH 配置名称'),
-      manageConfig: input.manageConfig !== false, pushLog: input.pushLog !== false, takeoverUpdate: input.takeoverUpdate === true,
-      gameServer: server, updateChannel: channel, ...isSealed(input.mirrorCdk) && { mirrorCdk: input.mirrorCdk },
+      profile: requiredText(input, 'profile', 'BAAH 配置名称'),
+      manageConfig: input.manageConfig !== false, pushLog: input.pushLog !== false, gameServer: server,
     }
-    await blueArchiveLaunch(config, {})
+    await blueArchiveLaunch(await withProgram(config, context?.installation), {})
     return config
   },
-  async validateRun(script) { await blueArchiveLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}) },
+  async validateRun(script) { await blueArchiveLaunch(await withProgram(script.adapterConfig as Input ?? {}, script.installation), script.accountConfig as Input ?? {}) },
   run: runBaah,
 }
