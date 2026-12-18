@@ -175,6 +175,9 @@ export function baahProvider(dataDir: string): InstallationProvider {
     mirrorchyan: () => ({ rid: 'BAAH' }),
     github: () => ({ repository, asset: name => /^BAAH.*_update\.zip$/iu.test(name) }),
     compareVersions: compareBaahVersions,
+    // A fresh install takes the full package; `_update.zip` only carries changed program files.
+    catalog: [{ id: 'baah', label: 'BAAH', description: 'Blue Archive Aris Helper',
+      mirrorchyan: { rid: 'BAAH' }, github: { repository, asset: name => /^BAAH[\d.]+\.zip$/iu.test(name) } }],
     preserve: ['BAAH_CONFIGS', 'DATA/LOGS', 'DATA/USER_STORAGE', 'DATA/CRASH_REPORTS', 'DATA/TMP', 'DATA/CONFIGS/software_config.json'],
     async install(installation, artifact, context) {
       const root = installation.path
