@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Environment } from '@auto-mas/plugin-sdk/server/environment'
 import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
-import { baah, baahNativeConfiguration, baahScriptAccess, describeBaahBackup, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
+import { baah, baahNativeConfiguration, describeBaahBackup, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
 import { baahKind, baahProvider } from './lib/game-plugins/baah-program.ts'
 import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
 import { windowsOnly } from './shared/game-plugins/native.ts'
@@ -20,7 +20,7 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
       const registry = ui(scope)
       registry.fieldEditor(scope, 'baah-account-profile', {
         root: fileURLToPath(new URL('./client/', import.meta.url)), entry: 'baah-account-profile.js',
-        access: { capability: 'workspace.manage' },
+        access: 3,
       })
       registry.scope(scope, undefined, {}, {
         async 'baah.recommended.for-account'(input) {
@@ -30,9 +30,7 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
           if (!script || script.adapter !== baah.id) throw new Error('未找到对应 BAAH 托管')
           return { name: await createBaahRecommended(script.installationId ? scripts.installation(script.installationId) : undefined) }
         },
-      }, {
-        actions: { 'baah.recommended.for-account': baahScriptAccess },
-      })
+      }, { level: 3 })
     })
     ctx.inject(['mas.ui'], scope => ui(scope).panel(scope, baah.id, [
       { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended', result: true, submitLabel: '生成推荐配置',

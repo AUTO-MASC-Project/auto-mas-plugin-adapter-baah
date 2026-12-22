@@ -142,13 +142,6 @@ function profilePipelines(contents: string, filename: string) {
   return { json, options }
 }
 
-/** Guards queries and actions that name a BAAH script: managing that script is enough. */
-export function baahScriptAccess(input: Input) {
-  if (typeof input.scriptId === 'string' && /^[\w-]+$/u.test(input.scriptId)) {
-    return { capability: 'workspace.manage' as const, scriptId: input.scriptId }
-  }
-}
-
 const pipelineSource = (context: OptionContext) => baahNativeConfiguration(context.config, { profile: context.values.profile }, context.installation)
 
 async function baahPipelines(context: OptionContext) {
@@ -245,7 +238,7 @@ export const baah: AdapterSpec = {
   runDefaults: { attempts: 2, idleMinutes: 60 },
   scriptFields: [
     profileOption('profile', '默认配置名称', 'baah.profiles', 'installationId', true),
-    { key: 'gameServer', label: '游戏服务器', kind: 'select', default: 'cn', options: gameServers,
+    { key: 'gameServer', label: '游戏服务器', level: 3, kind: 'select', default: 'cn', options: gameServers,
       hint: '决定计划表按哪个服务器的 04:00 换日。' },
     { key: 'manageConfig', label: '托管运行所需的关键配置项', kind: 'boolean', default: true, section: managedSection,
       hint: '运行前写入自动退出、关闭 BAAH 自身重试与通知、日志落盘，并按关联设备写入目标设备；结束后还原。' },
@@ -256,7 +249,7 @@ export const baah: AdapterSpec = {
     { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
   ],
   // Mirrors configName (native.ts) so the account form flags names BAAH cannot load before a run does.
-  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile', plannable: true,
+  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile', level: 3, plannable: true,
     pattern: '(?!\\s*-)[^/\\\\:*?"<>|\\u0000-\\u001f]*(?<!\\.\\s*)', patternHint: '不能以 - 开头或以 . 结尾，不能包含 / \\ : * ? " < > |' }],
   exceptions: [{
     kind: 'ui.editor', summary: 'BAAH 配置选择由插件自带的编辑器提供',
@@ -268,9 +261,7 @@ export const baah: AdapterSpec = {
     scope: ['baah.pipelines'],
   }],
   optionSources: {
-    // The account editor queries this by scriptId, so managing that script is enough; the script form queries by installationId.
-    'baah.profiles': profileSource(async context => configDirectory((await baahProgram(context.installation)).installRoot), undefined,
-      { access: input => baahScriptAccess(input) ?? { capability: 'workspace.manage' } }),
+    'baah.profiles': profileSource(async context => configDirectory((await baahProgram(context.installation)).installRoot)),
     'baah.pipelines': {
       localFormat: true,
       cache: {
