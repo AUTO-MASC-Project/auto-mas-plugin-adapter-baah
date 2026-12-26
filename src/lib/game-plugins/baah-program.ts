@@ -4,12 +4,12 @@ import { createReadStream } from 'node:fs'
 import { copyFile, lstat, mkdir, open, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import type { InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
+import { releaseUpdater, type InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
 import { assertWindowsProgramIdle } from '../../shared/game-plugins/native.ts'
 
 /**
- * BAAH 脚本程序类型。宿主负责查询 Mirror酱和 GitHub、下载与校验；这里识别 BAAH、读出版本、比较版本，
- * 并按上游 AUTO-MAS-BAAH-Adapter 的 program_update 安装官方更新包：更新包只覆盖程序文件，
+ * BAAH 脚本程序类型：识别 BAAH、读出版本、检查并安装更新。查询 Mirror酱和 GitHub、下载与校验用 SDK 的 releaseUpdater，
+ * 按上游 AUTO-MAS-BAAH-Adapter 的 program_update 安装官方更新包：更新包只覆盖程序文件，
  * 不得覆盖 BAAH 原生配置和运行数据，安装失败时还原已改动的文件。
  */
 export const baahKind = 'baah'
@@ -172,31 +172,33 @@ export function baahProvider(dataDir: string): InstallationProvider {
       if (!exe?.isFile()) throw new Error('目录中没有 BAAH.exe')
       return { version: (await installedVersion(path, dataDir))?.text, name: 'BAAH' }
     },
-    mirrorchyan: () => ({ rid: 'BAAH' }),
-    github: () => ({ repository, asset: name => /^BAAH.*_update\.zip$/iu.test(name) }),
-    compareVersions: compareBaahVersions,
     // A fresh install takes the full package; `_update.zip` only carries changed program files.
     catalog: [{ id: 'baah', label: 'BAAH', description: 'Blue Archive Aris Helper',
       mirrorchyan: { rid: 'BAAH' }, github: { repository, asset: name => /^BAAH[\d.]+\.zip$/iu.test(name) } }],
-    preserve: ['BAAH_CONFIGS', 'DATA/LOGS', 'DATA/USER_STORAGE', 'DATA/CRASH_REPORTS', 'DATA/TMP', 'DATA/CONFIGS/software_config.json'],
-    async install(installation, artifact, context) {
-      const root = installation.path
-      const assertIdle = async () => {
-        await assertWindowsProgramIdle(join(root, 'BAAH.exe'), context.signal)
-        await assertWindowsProgramIdle(join(root, 'BAAH_Updater.exe'), context.signal).catch(() => {})
-      }
-      if (artifact.type === 'incremental') {
-        await assertIdle()
-        await context.installArchive(artifact.file, 'incremental')
-      } else {
-        const extracted = join(context.work, 'extracted')
-        const files = await verifyAndExtract(artifact.file, extracted, context.signal)
-        context.signal.throwIfAborted()
-        await assertIdle()
-        await install(root, extracted, files, join(context.work, 'backup'))
-      }
-      await mkdir(dirname(recordFile(dataDir, root)), { recursive: true })
-      await writeFile(recordFile(dataDir, root), JSON.stringify({ version: artifact.version, exeSha256: await fileDigest(join(root, 'BAAH.exe')) }), 'utf8')
-    },
+    updater: releaseUpdater({
+      mirrorchyan: () => ({ rid: 'BAAH' }),
+      github: () => ({ repository, asset: name => /^BAAH.*_update\.zip$/iu.test(name) }),
+      compareVersions: compareBaahVersions,
+      preserve: ['BAAH_CONFIGS', 'DATA/LOGS', 'DATA/USER_STORAGE', 'DATA/CRASH_REPORTS', 'DATA/TMP', 'DATA/CONFIGS/software_config.json'],
+      async install(installation, artifact, context) {
+        const root = installation.path
+        const assertIdle = async () => {
+          await assertWindowsProgramIdle(join(root, 'BAAH.exe'), context.signal)
+          await assertWindowsProgramIdle(join(root, 'BAAH_Updater.exe'), context.signal).catch(() => {})
+        }
+        if (artifact.type === 'incremental') {
+          await assertIdle()
+          await context.installArchive(artifact.file, 'incremental')
+        } else {
+          const extracted = join(context.work, 'extracted')
+          const files = await verifyAndExtract(artifact.file, extracted, context.signal)
+          context.signal.throwIfAborted()
+          await assertIdle()
+          await install(root, extracted, files, join(context.work, 'backup'))
+        }
+        await mkdir(dirname(recordFile(dataDir, root)), { recursive: true })
+        await writeFile(recordFile(dataDir, root), JSON.stringify({ version: artifact.version, exeSha256: await fileDigest(join(root, 'BAAH.exe')) }), 'utf8')
+      },
+    }),
   }
 }
