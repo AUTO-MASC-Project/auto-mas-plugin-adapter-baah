@@ -9,7 +9,7 @@ import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
-import { configName, existingPath, nativeAdapter, optionalText, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { configName, existingPath, optionalText, requiredText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import { profileOption, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { baahRecommended } from './baah-recommended.ts'
@@ -164,11 +164,9 @@ export async function blueArchiveLaunch(config: Input, account: Input) {
   const cwd = requiredText(config, 'installRoot', 'BAAH 安装目录')
   const filename = profileFilename(config, account)
   await existingPath(join(configDirectory(cwd), filename), 'BAAH 配置文件')
-  // 与上游一致：命中成功标记后留 60 秒让 BAAH 自行退出并执行 POST_COMMAND，出错则立即收尾
   return { command, cwd, args: [filename], logs: {
     directory: join(cwd, 'DATA', 'LOGS'), filenames: /^log_.+\.txt$/u,
-    success: /所有任务结束|All tasks are finished/u, failure: /运行出错:|Error occurred:/u, successClearsFailure: true,
-    closeOnCompletion: 60_000, closeOnFailure: true,
+    success: /所有任务结束|All tasks are finished/u, failure: /运行出错:|Error occurred:/u,
   } }
 }
 
@@ -200,7 +198,27 @@ async function runBaah(script: Script, options: RunOptions) {
     }
   }
   try {
-    await nativeAdapter(() => launch, line => tracker.line(line))(script, options)
+    const { logs, ...command } = launch
+    let success = false
+    let failure: string | undefined
+    // 与上游一致：命中成功标记后留 60 秒让 BAAH 自行退出并执行 POST_COMMAND
+    await runObservedProcess({ ...script, ...command }, options, logs, {
+      consume(line, source) {
+        if (source !== 'file') return
+        tracker.line(line)
+        if (logs.success.test(line)) {
+          success = true
+          failure = undefined
+        }
+        if (logs.failure.test(line)) failure = line.slice(0, 400)
+      },
+      get complete() { return success },
+      finish(processError) {
+        if (failure) throw new Error(failure)
+        if (processError) throw processError
+        if (!success) throw new Error('上游日志未报告完成，请查看上游配置与本次运行日志')
+      },
+    }, { closeOnCompletion: 60_000 })
     tracker.finish('success')
   } catch (error) {
     tracker.finish(options.signal.aborted ? 'cancelled' : 'error', errorText(error))

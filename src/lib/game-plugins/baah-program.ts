@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, open, readFile, readdir, stat, unlink, writeFil
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { releaseUpdater, type InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
-import { assertWindowsProgramIdle } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle } from '@auto-mas/plugin-sdk/server/native-program'
 
 /**
  * BAAH 脚本程序类型：识别 BAAH、读出版本、检查并安装更新。查询 Mirror酱和 GitHub、下载与校验用 SDK 的 releaseUpdater，

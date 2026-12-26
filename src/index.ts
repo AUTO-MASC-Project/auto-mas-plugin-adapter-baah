@@ -4,7 +4,7 @@ import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/serve
 import { baah, baahNativeConfiguration, describeBaahBackup, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
 import { baahKind, baahProvider } from './lib/game-plugins/baah-program.ts'
 import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
-import { windowsOnly } from './shared/game-plugins/native.ts'
+import { windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 
 export default function createFeature({ dataDir }: FeatureRuntime) {

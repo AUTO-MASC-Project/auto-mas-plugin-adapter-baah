@@ -1,7 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
-import { assertWindowsProgramIdle } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle } from '@auto-mas/plugin-sdk/server/native-program'
 
 /**
  * BAAH 托管配置：运行前经宿主的托管文件会话写入关键项，运行结束后由宿主按键还原，崩溃后由宿主恢复。
