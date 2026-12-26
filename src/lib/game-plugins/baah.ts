@@ -248,14 +248,9 @@ export const baah: AdapterSpec = {
   scriptSections: [
     { title: managedSection, description: '托管运行时临时改写的 BAAH 配置，结束后还原。' },
   ],
-  // Mirrors configName (native.ts) so the account form flags names BAAH cannot load before a run does.
-  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'text', editor: 'baah-account-profile', level: 3, plannable: true,
-    pattern: '(?!\\s*-)[^/\\\\:*?"<>|\\u0000-\\u001f]*(?<!\\.\\s*)', patternHint: '不能以 - 开头或以 . 结尾，不能包含 / \\ : * ? " < > |' }],
+  accountFields: [{ key: 'profile', label: 'BAAH 配置', kind: 'select', source: 'baah.profiles', sourceBy: 'scriptId', inherit: '沿用托管默认配置',
+    level: 3, plannable: true, actions: [{ id: 'baah.recommended.for-account', label: '生成推荐配置' }] }],
   exceptions: [{
-    kind: 'ui.editor', summary: 'BAAH 配置选择由插件自带的编辑器提供',
-    reason: '需要按所属托管读取 BAAH_CONFIGS 中的配置列表，并能在同一处一键生成推荐配置后刷新列表供选择，声明式下拉字段表达不了。',
-    scope: ['profile'],
-  }, {
     kind: 'option.local-format', summary: 'BAAH 原生流程列表读取 BAAH 配置文件的私有结构',
     reason: '流程来自配置文件中 TASK_ORDER_GROUP.ALL_PIPELINES 的 TASK_PIPELINE / TASK_ONOFF，BAAH 没有公开的格式说明，更新后可能读不出来。',
     scope: ['baah.pipelines'],

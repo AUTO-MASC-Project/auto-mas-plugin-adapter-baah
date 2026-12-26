@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Environment } from '@auto-mas/plugin-sdk/server/environment'
 import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
@@ -17,18 +16,14 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
     })
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
-      const registry = ui(scope)
-      registry.fieldEditor(scope, 'baah-account-profile', {
-        root: fileURLToPath(new URL('./client/', import.meta.url)), entry: 'baah-account-profile.js',
-        access: 3,
-      })
-      registry.scope(scope, undefined, {}, {
+      ui(scope).scope(scope, undefined, {}, {
         async 'baah.recommended.for-account'(input) {
           const unavailable = windowsOnly()
           if (unavailable) throw new Error(unavailable)
           const script = scripts.get(text(input, 'scriptId', '托管 ID'))
           if (!script || script.adapter !== baah.id) throw new Error('未找到对应 BAAH 托管')
-          return { name: await createBaahRecommended(script.installationId ? scripts.installation(script.installationId) : undefined) }
+          const name = await createBaahRecommended(script.installationId ? scripts.installation(script.installationId) : undefined)
+          return { name, message: `已生成「${name}」。请在 BAAH 中核对区服与设备，再选择它并保存。` }
         },
       }, { level: 3 })
     })
