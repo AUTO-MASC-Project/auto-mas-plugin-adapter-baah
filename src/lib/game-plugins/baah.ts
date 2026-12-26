@@ -298,7 +298,7 @@ export const baah: AdapterSpec = {
       fields: [
         profileOption('profile', 'BAAH 配置', 'baah.profiles', 'scriptId', true),
         { key: 'backupId', label: '档案备份', kind: 'select', source: 'baah.native.snapshots', sourceBy: 'profile', sourceInputs: ['scriptId'], required: true,
-          hint: '每次运行前会自动归档一次，内容无变化时不重复保存，最多保留 30 份。' },
+          hint: '每次运行前会自动归档一次，内容无变化时不重复保存，最多保留 10 份。' },
       ], submitLabel: '查看备份摘要', result: true,
     },
     { type: 'form', title: '恢复 BAAH 原生流程备份', action: 'baah.native.restore', fixed: { scriptId: script.id },
