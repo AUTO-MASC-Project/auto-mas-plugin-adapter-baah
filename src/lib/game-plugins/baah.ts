@@ -9,7 +9,7 @@ import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
-import { configName, existingPath, optionalText, requiredText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
+import { closeRunningPrograms, configName, existingPath, optionalText, requiredText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import { profileOption, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { baahRecommended } from './baah-recommended.ts'
@@ -178,6 +178,7 @@ async function runBaah(script: Script, options: RunOptions) {
   const config = await withProgram(script.adapterConfig as Input ?? {}, script.installation)
   const account = script.accountConfig as Input ?? {}
   const launch = await blueArchiveLaunch(config, account)
+  await closeRunningPrograms([launch.command], { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
   const tracker = new BaahTaskTracker({ task: options.task, result: options.result }, config.pushLog !== false)
   try {
     await archiveNativeConfiguration(baah.id, config, account, 'run', script.installation)
@@ -295,7 +296,7 @@ export const baah: AdapterSpec = {
     return name ? [{ text: `配置：${name.trim().replace(/\.json$/iu, '')}`, tone: 'info' }] : []
   },
   gameClock: ({ script }) => gameClocks[gameServer(script.gameServer)],
-  targets: { supports: [{ kind: 'emulator' }, { kind: 'other', note: '由 BAAH 按自身配置连接设备' }] },
+  targets: { supports: [{ kind: 'emulator' }, { kind: 'other', note: '由 BAAH 按自身配置连接设备' }], games: ['blue-archive'] },
   fromLegacy: baahFromLegacy,
   detailComponents: script => [
     { type: 'metrics', title: '检测原生配置', query: 'baah.native.info', queryInput: { scriptId: script.id } },
