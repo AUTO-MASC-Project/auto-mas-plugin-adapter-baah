@@ -11,7 +11,7 @@ import { assertWindowsProgramIdle } from '@auto-mas/plugin-sdk/server/native-pro
 type Value = string | number | boolean
 export type ManagedValues = Record<string, Value>
 
-/** 结束后自动退出，失败重试与通知收归 MASC。 */
+/** 结束后自动退出，失败重试与通知收归 MASzuran。 */
 export const managedUserValues: ManagedValues = {
   CLOSE_BAAH_FINISH: true,
   CLOSE_BAAH_ERROR: true,
@@ -20,7 +20,7 @@ export const managedUserValues: ManagedValues = {
   NOTI_WHEN_ERROR: false,
 }
 
-/** 设备由 MASC 编排（账号绑定了模拟器或安卓设备）时才托管的项。 */
+/** 设备由 MASzuran 编排（账号绑定了模拟器或安卓设备）时才托管的项。 */
 export const managedDeviceValues: ManagedValues = {
   CLOSE_EMULATOR_FINISH: false,
   CLOSE_EMULATOR_ERROR: false,
@@ -34,7 +34,7 @@ export const managedDeviceValues: ManagedValues = {
 /** BAAH 默认不把日志写入文件，而任务节点依赖日志文件。 */
 export const managedSoftwareValues: ManagedValues = { SAVE_LOG_TO_FILE: true }
 
-/** 把 MASC 解析出的设备地址折算成 BAAH 的目标设备键。形如 emulator-5554 的串号走串号直连。 */
+/** 把 MASzuran 解析出的设备地址折算成 BAAH 的目标设备键。形如 emulator-5554 的串号走串号直连。 */
 export function deviceValues(address: string | undefined): ManagedValues {
   const value = address?.trim()
   if (!value || /[\u0000-\u001f]/u.test(value)) return {}
