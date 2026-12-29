@@ -55,7 +55,7 @@ async function fileDigest(path: string) {
   return hash.digest('hex')
 }
 
-/** 当前版本：优先用 MASzuran 安装记录（与主程序哈希绑定），否则读取 BAAH 软件配置里的 NOWVERSION。 */
+/** 当前版本：优先用 MASuzuran 安装记录（与主程序哈希绑定），否则读取 BAAH 软件配置里的 NOWVERSION。 */
 async function installedVersion(root: string, dataDir: string) {
   const exe = join(root, 'BAAH.exe')
   const recorded = await readFile(recordFile(dataDir, root), 'utf8').then(text => JSON.parse(text) as { version?: string; exeSha256?: string }, () => undefined)

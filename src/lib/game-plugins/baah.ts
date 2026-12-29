@@ -186,7 +186,7 @@ async function runBaah(script: Script, options: RunOptions) {
     options.log(`运行前归档 BAAH 配置失败，已跳过：${errorText(error)}`)
   }
   if (config.manageConfig !== false) {
-    if (!options.files) throw new Error('当前 MASzuran 版本过旧，不支持托管 BAAH 配置，请先更新 MASzuran')
+    if (!options.files) throw new Error('当前 MASuzuran 版本过旧，不支持托管 BAAH 配置，请先更新 MASuzuran')
     const serial = options.target?.kind === 'emulator' ? options.target.adb.serial : undefined
     try {
       await applyManagedConfig(options.files, [
