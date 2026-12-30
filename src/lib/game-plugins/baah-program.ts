@@ -172,13 +172,14 @@ export function baahProvider(dataDir: string): InstallationProvider {
       if (!exe?.isFile()) throw new Error('目录中没有 BAAH.exe')
       return { version: (await installedVersion(path, dataDir))?.text, name: 'BAAH' }
     },
-    // A fresh install takes the full package; `_update.zip` only carries changed program files.
+    // 完整包按平台发布，只有不带平台的更新包才适合覆盖已有安装。
     catalog: [{ id: 'baah', label: 'BAAH', description: 'Blue Archive Aris Helper',
       mirrorchyan: { rid: 'BAAH' }, github: { repository, asset: name => /^BAAH[\d.]+\.zip$/iu.test(name) } }],
     updater: releaseUpdater({
-      mirrorchyan: () => ({ rid: 'BAAH' }),
+      mirrorchyan: () => ({ rid: 'BAAH', platform: {} }),
       github: () => ({ repository, asset: name => /^BAAH.*_update\.zip$/iu.test(name) }),
       compareVersions: compareBaahVersions,
+      requires: ['BAAH.exe', '_internal', 'tools'],
       preserve: ['BAAH_CONFIGS', 'DATA/LOGS', 'DATA/USER_STORAGE', 'DATA/CRASH_REPORTS', 'DATA/TMP', 'DATA/CONFIGS/software_config.json'],
       async install(installation, artifact, context) {
         const root = installation.path
