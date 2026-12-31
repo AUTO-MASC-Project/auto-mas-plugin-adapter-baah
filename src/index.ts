@@ -1,6 +1,6 @@
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Environment } from '@auto-mas/plugin-sdk/server/environment'
-import { field, text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
+import { text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { baah, baahNativeConfiguration, describeBaahBackup, createBaahRecommended, updateBaahPipeline } from './lib/game-plugins/baah.ts'
 import { baahKind, baahProvider } from './lib/game-plugins/baah-program.ts'
 import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
@@ -12,7 +12,14 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
     registerNativeConfiguration(ctx, dataDir, baah.id, baahNativeConfiguration, updateBaahPipeline, describeBaahBackup)
     ctx.inject(['mas.environment'], scope => {
       const environment = scope.get('mas.environment') as Environment
-      scope.effect(() => environment.installations.register(baahKind, baahProvider(dataDir)))
+      scope.effect(() => environment.installations.register(baahKind, { ...baahProvider(dataDir), actions: [
+        { id: 'recommended', label: '生成推荐配置', async run(installation) {
+          const unavailable = windowsOnly()
+          if (unavailable) throw new Error(unavailable)
+          const name = await createBaahRecommended(installation)
+          return `已生成「${name}」。请在 BAAH 中核对区服与设备，再在托管里选择它。`
+        } },
+      ] }))
     })
     ctx.inject(['mas.ui', 'mas.scripts'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
@@ -27,13 +34,5 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
         },
       }, { level: 3 })
     })
-    ctx.inject(['mas.ui'], scope => ui(scope).panel(scope, baah.id, [
-      { type: 'form', title: '生成 BAAH 推荐配置', action: 'baah.recommended', result: true, submitLabel: '生成推荐配置',
-        fields: [field('path', 'BAAH 安装目录', { required: true, kind: 'hostpath', directory: true })] },
-    ], {}, { async 'baah.recommended'(input) {
-      const unavailable = windowsOnly()
-      if (unavailable) throw new Error(unavailable)
-      return { name: await createBaahRecommended({ path: text(input, 'path', 'BAAH 安装目录') }) }
-    } }))
   } })
 }
