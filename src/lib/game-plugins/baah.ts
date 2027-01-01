@@ -12,6 +12,7 @@ import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environme
 import { closeRunningPrograms, configName, existingPath, optionalText, requiredText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { archiveNativeConfiguration, readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 import { profileOption, profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
+import { errorText, runLogger } from '@auto-mas/plugin-sdk/server/logging'
 import { baahRecommended } from './baah-recommended.ts'
 import { applyManagedConfig, baahIdle, deviceValues, managedSoftwareValues, managedUserValues } from './baah-managed.ts'
 import { BaahTaskTracker } from './baah-tasks.ts'
@@ -170,20 +171,19 @@ export async function blueArchiveLaunch(config: Input, account: Input) {
   } }
 }
 
-function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
-
 /** 单次尝试：运行前归档 → 写入托管项 → 启动并跟读日志。托管项的还原、重试与日志停滞超时由宿主负责。 */
 async function runBaah(script: Script, options: RunOptions) {
   options.signal.throwIfAborted()
   const config = await withProgram(script.adapterConfig as Input ?? {}, script.installation)
   const account = script.accountConfig as Input ?? {}
   const launch = await blueArchiveLaunch(config, account)
-  await closeRunningPrograms([launch.command], { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+  const logger = runLogger(options)
+  await closeRunningPrograms([launch.command], { signal: options.signal, logger, executionTarget: script.executionTarget })
   const tracker = new BaahTaskTracker({ task: options.task, result: options.result }, config.pushLog !== false)
   try {
     await archiveNativeConfiguration(baah.id, config, account, 'run', script.installation)
   } catch (error) {
-    options.log(`运行前归档 BAAH 配置失败，已跳过：${errorText(error)}`)
+    logger.warn(`运行前归档 BAAH 配置失败，已跳过：${errorText(error)}`)
   }
   if (config.manageConfig !== false) {
     if (!options.files) throw new Error('当前 MASuzuran 版本过旧，不支持托管 BAAH 配置，请先更新 MASuzuran')
@@ -194,6 +194,8 @@ async function runBaah(script: Script, options: RunOptions) {
           values: { ...managedUserValues, ...deviceValues(serial) } },
         { path: join(softwareDirectory(launch.cwd), softwareConfig), values: managedSoftwareValues },
       ])
+      logger.info(`已托管 BAAH 配置 ${launch.args[0]}（运行结束后还原）`)
+      logger.debug(serial ? `目标设备：${serial}` : '没有关联模拟器，沿用 BAAH 自己的设备设置')
     } catch (error) {
       throw new Error(`写入 BAAH 托管配置失败：${errorText(error)}`, { cause: error })
     }
